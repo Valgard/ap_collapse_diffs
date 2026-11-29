@@ -210,11 +210,37 @@ test('a Bash result keeps its output and folds each changed file to a line', asy
     )
 
     await ui.press({ key: 'file-0' })
+    // The file's diff is drawn by the mod under its row; Claude Code's own
+    // drawing still gets no diff, so the command's output is not repeated.
     expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
-      'engine Bash with diff',
+      'engine Bash',
     )
+    expect((await ui.find({ key: 'file-0' }))?.text).toMatch(/^▾ Updated/)
+    expect((await ui.findAll({ type: 'Code' })).length).toBe(1)
     await ui.unmount()
   }
+})
+
+const shownDiffs = async (ui: {
+  findAll: (q: {
+    type: string
+  }) => Promise<{ props: Record<string, unknown> }[]>
+}) => (await ui.findAll({ type: 'Code' })).map(code => code.props.source)
+
+test('a press opens the diff of the file pressed and no other', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF),
+    requestId: 'toolu_only_one',
+    surface: 'terminal',
+  })
+  await ui.press({ key: 'file-1' })
+
+  expect(await shownDiffs(ui)).toEqual(['@@ -0,0 +1,1 @@\n+x'])
+  expect((await ui.find({ key: 'file-0' }))?.text).toMatch(/^▸ /)
+  expect((await ui.find({ key: 'file-1' }))?.text).toMatch(/^▾ /)
+  await ui.unmount()
 })
 
 test('a Bash result without file changes is drawn untouched', async ($, on) => {
@@ -443,7 +469,7 @@ test('a diff a git step may have made keeps its note', async ($, on) => {
   await ui.unmount()
 })
 
-test('a shown Bash diff offers to hide it', async ($, on) => {
+test('a second press on a file hides its diff again', async ($, on) => {
   engine(on)
 
   const ui = await $.ui.mount({
@@ -451,8 +477,11 @@ test('a shown Bash diff offers to hide it', async ($, on) => {
     surface: 'terminal',
   })
   await ui.press({ key: 'file-0' })
+  await ui.press({ key: 'file-1' })
+  await ui.press({ key: 'file-0' })
 
-  expect((await ui.find({ key: 'toggle' }))?.text).toMatch(/hide diff/)
+  expect(await shownDiffs(ui)).toEqual(['@@ -0,0 +1,1 @@\n+x'])
+  expect((await ui.find({ key: 'file-0' }))?.text).toMatch(/^▸ /)
   await ui.unmount()
 })
 

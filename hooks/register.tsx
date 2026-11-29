@@ -81,6 +81,19 @@ const bashDiffOf = (output: unknown): BashDiff | undefined => {
 // Claude Code draws a result's rows behind `⎿`, two cells in from the tool
 // row's bullet; the mod's rows start there, so `▸` stands where `⎿` would.
 const UNDER_MARK = 2
+// The width of `▸ `: a shown diff starts under the row's text.
+const UNDER_TEXT = 2
+
+// A file's hunks as the unified diff `Code` draws under `format: 'diff'`.
+const unifiedDiff = (hunks: BashDiff['files'][number]['hunks']) =>
+  hunks
+    .map(hunk =>
+      [
+        `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
+        ...hunk.lines,
+      ].join('\n'),
+    )
+    .join('\n')
 
 const relative = (path: string, cwd: string) =>
   path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path
@@ -95,24 +108,26 @@ export const register: Register = on => {
     const fold = foldOf(tool, output)
     if (bashDiff === undefined && fold === undefined) return next(e)
 
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const open = memberOf(isOpen, e)
-    const toggle = () => update($, open, shown => !shown)
+    const { Box, Button, Code, Text } = $.ui.resolve(e)
 
-    if ((await read($, open)) === true) {
-      return (
-        <Box flexDirection="column">
-          <Box key="fold" paddingLeft={UNDER_MARK}>
-            <Button key="toggle" plain dimColor onPress={toggle}>
-              ▾ hide {fold?.shows ?? 'diff'}
-            </Button>
-          </Box>
-          {await next(e)}
-        </Box>
-      )
-    }
-
+    // An Edit or Write: one file, drawn by Claude Code itself once shown.
     if (fold !== undefined) {
+      const open = memberOf(isOpen, e)
+      const toggle = () => update($, open, shown => !shown)
+
+      if ((await read($, open)) === true) {
+        return (
+          <Box flexDirection="column">
+            <Box key="fold" paddingLeft={UNDER_MARK}>
+              <Button key="toggle" plain dimColor onPress={toggle}>
+                ▾ hide {fold.shows}
+              </Button>
+            </Box>
+            {await next(e)}
+          </Box>
+        )
+      }
+
       return (
         <Box key="fold" paddingLeft={UNDER_MARK}>
           <Button key="toggle" plain onPress={toggle}>
@@ -125,10 +140,21 @@ export const register: Register = on => {
     // Only a Bash result with file diffs is left here.
     if (bashDiff === undefined) return next(e)
 
-    // The command's own output stays; only the diff part is left out.
+    // The command's own output stays; only the diff part is left out. Claude
+    // Code draws a command's diffs only all together, so the mod draws each
+    // file's under its own row: a press shows that file's diff alone.
     const { bashEditDiff, ...withoutDiff } =
       output as BuiltinToolResults['Bash']
     const cwd = await $.session.cwd()
+    // One member per changed file, keyed `<tool_use_id>/<index>`.
+    const fileKey = (index: number) => ({
+      requestId: `${e.requestId}/${index}`,
+    })
+    const shown = await Promise.all(
+      bashDiff.files.map((_, index) =>
+        read($, memberOf(isOpen, fileKey(index))),
+      ),
+    )
 
     return (
       <Box flexDirection="column">
@@ -136,6 +162,7 @@ export const register: Register = on => {
         <Box key="fold" flexDirection="column" paddingLeft={UNDER_MARK}>
           {bashDiff.files.map((file, index) => {
             const { added, removed } = countLines(file.hunks)
+            const isShown = shown[index] === true
             const verb = file.created
               ? 'Created'
               : file.deleted
@@ -143,12 +170,33 @@ export const register: Register = on => {
                 : 'Updated'
 
             return (
-              <Button key={`file-${index}`} plain onPress={toggle}>
-                <Text dimColor>▸ </Text>
-                {verb} <Text bold>{relative(file.filePath, cwd)}</Text>
-                {added > 0 && <Text color="success"> +{added}</Text>}
-                {removed > 0 && <Text color="error"> -{removed}</Text>}
-              </Button>
+              <Box flexDirection="column">
+                <Button
+                  key={`file-${index}`}
+                  plain
+                  onPress={() =>
+                    update(
+                      $,
+                      memberOf(isOpen, fileKey(index)),
+                      isShownNow => !isShownNow,
+                    )
+                  }
+                >
+                  <Text dimColor>{isShown ? '▾ ' : '▸ '}</Text>
+                  {verb} <Text bold>{relative(file.filePath, cwd)}</Text>
+                  {added > 0 && <Text color="success"> +{added}</Text>}
+                  {removed > 0 && <Text color="error"> -{removed}</Text>}
+                </Button>
+                {isShown && (
+                  <Box paddingLeft={UNDER_TEXT}>
+                    <Code
+                      format="diff"
+                      source={unifiedDiff(file.hunks)}
+                      path={file.filePath}
+                    />
+                  </Box>
+                )}
+              </Box>
             )
           })}
           {/* Under the text after `▸`, as Claude Code's own "… +3 lines". */}

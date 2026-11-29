@@ -13,7 +13,8 @@ them.
 | `Bash` that changed files           | its own output stays; each changed file becomes `▸ Updated src/run.py +17 -5` |
 
 - Click a collapsed line to show the diff; `▾ hide diff` above it collapses it again.
-  One click on a Bash result shows the diffs of all files that command changed.
+  Under a Bash result each file opens on its own: a click on its line turns
+  `▸` into `▾` and shows that file's diff below it; a second click hides it.
 - What is shown stays shown for the rest of the session; a new session starts
   with everything collapsed.
 - The full view (`ctrl+o`) always shows everything, as without the mod.
