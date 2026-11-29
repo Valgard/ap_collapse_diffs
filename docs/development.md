@@ -1,0 +1,115 @@
+# Development
+
+## Prerequisites
+
+- Claude Code with the mod API. The mod is developed against 2.1.332; the API
+  is early access and may change between releases.
+- Node.js and npm for the dev tools (`npm install`).
+
+## Layout
+
+| File                                  | Role                                                                     |
+| ------------------------------------- | ------------------------------------------------------------------------ |
+| `.claude-plugin/plugin.json`          | Manifest: name, version, description, author; `types` names the contract |
+| `hooks/hooks.json`                    | Lists the hook modules: `./register.tsx`                                 |
+| `hooks/register.tsx`                  | The whole mod: the `ui.render` hook on `ToolResult`                      |
+| `types/index.d.ts`                    | State contract: `DiffShown` and `PluginState['collapse-diffs'].isOpen`   |
+| `tests/collapse.test.tsx`             | Test-kit tests, run by `claude plugin test`                              |
+| `package.json`, `package-lock.json`   | Scripts and dev dependencies; no runtime dependencies                    |
+| `tsconfig.json`                       | TypeScript settings, including `.claude-plugin/types`                    |
+| `eslint.config.js`                    | typescript-eslint recommended, plus `ignoreRestSiblings`                 |
+| `.prettierrc.json`, `.prettierignore` | Formatting                                                               |
+| `knip.json`                           | Entry points for the dead-code check                                     |
+| `.gitignore`                          | Ignores `node_modules/`, `.claude-plugin/types/` and local files         |
+| `README.md`, `CLAUDE.md`              | User documentation; rules for coding agents                              |
+| `docs/`                               | This file and [architecture.md](architecture.md)                         |
+
+## Scripts
+
+| Script                 | Runs                       |
+| ---------------------- | -------------------------- |
+| `npm test`             | `claude plugin test .`     |
+| `npm run validate`     | `claude plugin validate .` |
+| `npm run typecheck`    | `tsc -p .`                 |
+| `npm run lint`         | `eslint .`                 |
+| `npm run format`       | `prettier --write .`       |
+| `npm run format:check` | `prettier --check .`       |
+| `npm run knip`         | `knip`                     |
+
+## Types and `.claude-plugin/types`
+
+Claude Code writes its type declarations to `.claude-plugin/types/` when it
+loads the mod, and again on every later load. Before the first load,
+`npm run typecheck` fails with `TS2307: Cannot find module 'claude-code'`;
+`npm test` and `npm run validate` do not need the folder. Never edit it.
+
+`claude-code` is a module the engine supplies, not an npm package, hence
+`ignoreDependencies` in `knip.json`. JSX compiles against `h` and `Fragment`
+(see `tsconfig.json`), and the elements (`Box`, `Button`, `Code`, `Text`) come
+from `$.ui.resolve(e)`.
+
+## Loader rules that `tsc` and ESLint miss
+
+`claude plugin validate` and `claude plugin test` refuse these; the compiler
+and the linter do not:
+
+- No identifier named `on` beside the `on` that `register` receives, such as
+  a lambda parameter `on`.
+- `read` and `update` need a reference the loader can read statically: a
+  literal, or `atom` / `memberOf` / `derive` right at the call or in a `const`
+  of the file. A helper function that builds a reference is refused.
+- In a reference, `plugin` and `key` are literals; only a member's `id` may be
+  computed.
+- The state contract `types/index.d.ts` exports types only; `export {}` is
+  refused.
+
+## Test-kit patterns
+
+- `engine(on)` registers a stand-in beneath the mod: a `ToolResult` renderer
+  that draws `engine <tool>`, plus ` with diff` while `bashEditDiff` still
+  reaches it, and a `session.cwd` hook that answers `{ value: '/repo' }`. A
+  test sees from it whether the mod called `next` and what it handed over.
+- A hook answering a call on `$` returns `{ value }`; one for an event returns
+  the event's own result.
+- An errored result's `output` is a string.
+- State follows the `requestId`: within one test, give each surface or case
+  its own `requestId`. Every `test(...)` starts with fresh state.
+- Find elements by `key` (`toggle`, `file-<index>`, `fold`), and shown diffs
+  with `findAll({ type: 'Code' })` and their `props.source`.
+
+## Workflow
+
+- **Test first.** Keep an empty shell, `export const register: Register = () => {}`,
+  so a failing test fails on the missing behaviour, not on a missing module.
+- **Mutation probe.** For a new assertion, break the behaviour on purpose,
+  see exactly that test fail, then restore the code.
+- **Probe test.** For an unclear failure, write a throwaway test that looks at
+  what the stand-in receives, and delete it afterwards.
+- **Live check.** The test kit never paints a surface. A rendering change
+  needs a look in a real session with the mod loaded: one `Edit` and one Bash
+  call that changes a file.
+
+## After a Claude Code release
+
+1. Read the version in the first line of
+   `.claude-plugin/types/claude-code/index.d.ts`.
+2. Check `bashEditDiff`, `ToolResult`, `structuredPatch` and `CodeProps` in
+   the new types.
+3. Run every check: format, typecheck, lint, knip, validate, test.
+
+## Conventions
+
+- Check the shape before a cast (`isRecord`, `Array.isArray`, `typeof`); an
+  unknown shape goes to `next(e)`.
+- Derive types from Claude Code's declarations
+  (`BuiltinToolResults['Bash']['bashEditDiff']`, `PatchHunk`) instead of
+  writing them by hand.
+- Buttons and the `fold` box carry stable keys; the tests find and press by
+  them.
+- Colours are theme keys: `success` for `+N`, `error` for `-M`.
+- Prettier: no semicolons, single quotes, trailing commas,
+  `arrowParens: avoid`.
+- `import type` stays on its own line, apart from value imports.
+- The ESLint option `ignoreRestSiblings` is load-bearing:
+  `const { bashEditDiff, ...withoutDiff }` is how the field is left out.
+- Commit messages follow Conventional Commits.
