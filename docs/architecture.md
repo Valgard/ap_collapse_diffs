@@ -21,9 +21,11 @@ like this:
    neither marked interrupted nor `skipped`; otherwise the result goes to
    `next(e)`.
 4. It then looks up the call's command in the session's transcript
-   (`$.session.messages()`, cached by `tool_use_id`). A command it cannot
-   find, or one with a git step that can move the working tree, sends the
-   result to `next(e)` as well.
+   (`$.session.messages()`). Rows drawn at the same time share one read: the
+   newest 64 entries first, the whole transcript only for a call they miss.
+   Commands are cached by `tool_use_id`, and a call the transcript does not
+   hold is remembered as such. A command it cannot find, or one with a git
+   step that can move the working tree, sends the result to `next(e)` as well.
 5. For the rest, the mod first builds everything it draws: one row per file,
    `▸ Updated src/run.py +17 -5` (`Created` / `Deleted` / `Updated`, the path
    bold and relative to `$.session.cwd()` when under it, `+N` in the theme
@@ -146,12 +148,19 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   warning that the changes may be the step's, not edits. It decides that from
   the command, which a `ToolResult` does not carry, so the mod cannot draw the
   warning itself and leaves such a result to Claude Code. The transcript
-  (`$.session.messages()`) holds every call's input by `tool_use_id`, in a
-  resumed session too, and a call it does not hold is left alone.
-- **How:** `movesTree` joins lines a backslash continues, splits the command
-  into shell segments at `;`, `&`, `|`, newlines and parentheses, skips
-  runners (`sudo`, `env`, …), assignments and git's own options, and checks the
-  git subcommand. `git commit -m "clean up"` or `npm run clean` is no hit.
+  (`$.session.messages()`) holds every call's input by `tool_use_id` (per
+  Claude Code's types also in a resumed session, not checked live), and a
+  call it does not hold is left alone.
+- **How:** `simpleCommands` splits the command into simple commands at `;`,
+  `&`, `|`, parentheses and newlines outside quotes, removes the quotes, and
+  joins lines a backslash continues. `movesTree` skips each one's openers
+  (runners such as `sudo` and `env`, shell keywords such as `then`, `do`, `{`
+  and `!`), assignments and git's own options, and checks the git subcommand.
+  `git commit -m "clean up"` or `npm run clean` is no hit;
+  `git -C "my dir" stash` is one.
+- A static read of 2.1.332 suggests that a command which is nothing but such a
+  git step gets no file diff at all, so the check matters where the step is
+  combined with other commands.
 - **Rejected:**
   - a hook on `tool.call`, which per Claude Code's types turns off a Bash
     call's move to the background and its live output;
@@ -182,13 +191,15 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   shape shows Bash diffs in full again; a rename also makes
   `npm run typecheck` fail, which is the signal to follow it.
 - `TREE_MOVING` copies Claude Code's list of git subcommands as of 2.1.332,
-  and `movesTree` reads a command more simply than a shell does (quotes are
-  not parsed). A miss folds such a step without Claude Code's warning; a false
-  hit only leaves a result unfolded.
-- A Bash call outside the newest 4096 transcript entries, or left behind a
-  compaction, has no command the mod can read: its diff is drawn in full.
-- The transcript is read once per Bash result the mod has not seen; the
-  commands are then cached for the session's module lifetime.
+  and `movesTree` reads a command more simply than Claude Code's shell parser:
+  it does not look inside `$(…)`, here-documents or `bash -c '…'`. A miss
+  folds such a step without Claude Code's warning; a false hit only leaves a
+  result unfolded.
+- A Bash call outside the newest 4096 transcript entries, left behind a
+  compaction, or made by a subagent (whose calls the main transcript does not
+  hold) has no command the mod can read: its diff is drawn in full.
+- The commands are cached until the mod's code reloads; a reload reads the
+  transcript again.
 - Removing `bashEditDiff` also removes what Claude Code draws only beside the
   diffs, such as its one-time note that the file list is a convenience view.
   For a command with no output of its own, Claude Code may then draw

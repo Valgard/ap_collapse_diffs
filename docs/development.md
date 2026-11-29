@@ -71,8 +71,9 @@ and the linter do not:
   that draws `engine <tool>`, plus ` with diff` while `bashEditDiff` still
   reaches it, a `session.cwd` hook that answers `{ value: '/repo' }`, and a
   `session.messages` hook that answers with the Bash calls in `COMMANDS`. A
-  test sees from it whether the mod called `next`; the `seen.output` it
-  returns is the last output handed over, to check whole.
+  test sees from it whether the mod called `next`; the `seen` it returns holds
+  the last output handed over (`seen.output`, to check whole) and how often
+  the transcript was read (`seen.reads`).
 - `result(tool, output, extra)` builds a mount with a fresh call id each time
   and, for Bash, records the call's command (`extra.command`, by default
   `npm run format`) in `COMMANDS`, so the mod finds it in the transcript.
