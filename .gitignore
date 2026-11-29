@@ -1,0 +1,15 @@
+# Isolated development worktrees (CLAUDE.md convention)
+.worktrees/
+
+# Superpowers brainstorming/plans scratch — never commit
+docs/superpowers/
+/.superpowers/
+
+# Dev tooling
+node_modules/
+
+# Written by Claude Code at every load of the mod (it carries its own .gitignore too)
+.claude-plugin/types/
+
+# macOS
+.DS_Store
