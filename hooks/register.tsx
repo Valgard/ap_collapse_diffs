@@ -78,6 +78,10 @@ const bashDiffOf = (output: unknown): BashDiff | undefined => {
   return Array.isArray(diff?.files) && diff.files.length > 0 ? diff : undefined
 }
 
+// Claude Code draws a result's rows behind `⎿`, two cells in from the tool
+// row's bullet; the mod's rows start there, so `▸` stands where `⎿` would.
+const UNDER_MARK = 2
+
 const relative = (path: string, cwd: string) =>
   path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path
 
@@ -98,9 +102,11 @@ export const register: Register = on => {
     if ((await read($, open)) === true) {
       return (
         <Box flexDirection="column">
-          <Button key="toggle" plain dimColor onPress={toggle}>
-            ▾ hide {fold?.shows ?? 'diff'}
-          </Button>
+          <Box key="fold" paddingLeft={UNDER_MARK}>
+            <Button key="toggle" plain dimColor onPress={toggle}>
+              ▾ hide {fold?.shows ?? 'diff'}
+            </Button>
+          </Box>
           {await next(e)}
         </Box>
       )
@@ -108,10 +114,12 @@ export const register: Register = on => {
 
     if (fold !== undefined) {
       return (
-        <Button key="toggle" plain onPress={toggle}>
-          <Text dimColor>▸ </Text>
-          {fold.text}
-        </Button>
+        <Box key="fold" paddingLeft={UNDER_MARK}>
+          <Button key="toggle" plain onPress={toggle}>
+            <Text dimColor>▸ </Text>
+            {fold.text}
+          </Button>
+        </Box>
       )
     }
     // Only a Bash result with file diffs is left here.
@@ -125,32 +133,36 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {await next({ ...e, props: { ...e.props, output: withoutDiff } })}
-        {bashDiff.files.map((file, index) => {
-          const { added, removed } = countLines(file.hunks)
-          const verb = file.created
-            ? 'Created'
-            : file.deleted
-              ? 'Deleted'
-              : 'Updated'
+        <Box key="fold" flexDirection="column" paddingLeft={UNDER_MARK}>
+          {bashDiff.files.map((file, index) => {
+            const { added, removed } = countLines(file.hunks)
+            const verb = file.created
+              ? 'Created'
+              : file.deleted
+                ? 'Deleted'
+                : 'Updated'
 
-          return (
-            <Button key={`file-${index}`} plain onPress={toggle}>
-              <Text dimColor>▸ </Text>
-              {verb} <Text bold>{relative(file.filePath, cwd)}</Text>
-              {added > 0 && <Text color="success"> +{added}</Text>}
-              {removed > 0 && <Text color="error"> -{removed}</Text>}
-            </Button>
-          )
-        })}
-        {bashDiff.moreFiles > 0 && (
-          <Text dimColor> … {counted(bashDiff.moreFiles, 'more file')}</Text>
-        )}
-        {bashDiff.shared === true && (
-          <Text dimColor>
-            {' '}
-            (a git step in this command can move the working tree)
-          </Text>
-        )}
+            return (
+              <Button key={`file-${index}`} plain onPress={toggle}>
+                <Text dimColor>▸ </Text>
+                {verb} <Text bold>{relative(file.filePath, cwd)}</Text>
+                {added > 0 && <Text color="success"> +{added}</Text>}
+                {removed > 0 && <Text color="error"> -{removed}</Text>}
+              </Button>
+            )
+          })}
+          {/* Under the text after `▸`, as Claude Code's own "… +3 lines". */}
+          {bashDiff.moreFiles > 0 && (
+            <Text dimColor>
+              {`  … ${counted(bashDiff.moreFiles, 'more file')}`}
+            </Text>
+          )}
+          {bashDiff.shared === true && (
+            <Text dimColor>
+              {'  (a git step in this command can move the working tree)'}
+            </Text>
+          )}
+        </Box>
       </Box>
     )
   })

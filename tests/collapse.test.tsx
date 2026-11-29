@@ -455,3 +455,28 @@ test('a shown Bash diff offers to hide it', async ($, on) => {
   expect((await ui.find({ key: 'toggle' }))?.text).toMatch(/hide diff/)
   await ui.unmount()
 })
+
+// Claude Code draws its result rows behind a `⎿` two cells in from the tool
+// row's bullet; the mod's own rows sit there too, `▸` where `⎿` would be.
+test('the rows the mod draws sit under the tool row, where ⎿ would', async ($, on) => {
+  engine(on)
+
+  for (const [name, mount, press] of [
+    ['folded Edit', result('Edit', EDIT), undefined],
+    ['shown Edit', result('Edit', EDIT), 'toggle'],
+    ['folded Bash', result('Bash', BASH_WITH_DIFF), undefined],
+    ['shown Bash', result('Bash', BASH_WITH_DIFF), 'file-0'],
+  ] as const) {
+    const ui = await $.ui.mount({
+      ...mount,
+      requestId: `toolu_indent_${name}`,
+      surface: 'terminal',
+    })
+    if (press !== undefined) await ui.press({ key: press })
+
+    expect([name, (await ui.find({ key: 'fold' }))?.props.paddingLeft]).toEqual(
+      [name, 2],
+    )
+    await ui.unmount()
+  }
+})
