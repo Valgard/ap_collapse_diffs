@@ -67,9 +67,13 @@ const BASH_WITH_DIFF = {
 
 const BASH_PLAIN = { stdout: 'lint-ok', stderr: '', interrupted: false }
 
+// The command of each Bash call `result()` made, as the transcript holds it.
+const COMMANDS = new Map<string, string>()
+
 // Stands for Claude Code's own drawing of a tool result, beneath the mod: it
 // says which tool it drew and whether a Bash diff was still handed to it, and
 // keeps the last output it was handed in `seen`, so a test can check it whole.
+// It also answers the session's cwd, and its messages with the Bash calls.
 const engine = (on: On) => {
   const seen: { output?: unknown } = {}
   on('ui.render', { component: 'ToolResult' }, ($, e) => {
@@ -87,22 +91,41 @@ const engine = (on: On) => {
     )
   })
   on('session.cwd', () => ({ value: '/repo' }))
-  on('classic.PostToolUse', () => ({}))
+  on('session.messages', () => ({
+    value: [
+      {
+        role: 'assistant',
+        text: '',
+        toolUses: [...COMMANDS].map(([tool_use_id, command]) => ({
+          tool_use_id,
+          tool: 'Bash',
+          input: { command },
+        })),
+      },
+    ],
+  }))
 
   return seen
 }
 
+// A tool result to mount, its call's id fresh each time; a Bash call's command
+// goes into the transcript the stand-in answers with.
+let calls = 0
 const result = (
   tool: string,
   output: unknown,
-  extra: { isErrored?: boolean; isExpanded?: boolean } = {},
-) =>
-  ({
+  extra: { isErrored?: boolean; isExpanded?: boolean; command?: string } = {},
+) => {
+  calls += 1
+  const id = `toolu_${tool}_${calls}`
+  if (tool === 'Bash') COMMANDS.set(id, extra.command ?? 'npm run format')
+
+  return {
     plugin: 'collapse-diffs',
     component: 'ToolResult',
-    requestId: `toolu_${tool}`,
+    requestId: id,
     props: {
-      tool_use_id: `toolu_${tool}`,
+      tool_use_id: id,
       tool,
       output,
       isErrored: extra.isErrored ?? false,
@@ -110,7 +133,8 @@ const result = (
         ? {}
         : { isExpanded: extra.isExpanded }),
     },
-  }) as const
+  } as const
+}
 
 test('an Edit result shows one line in place of its diff', async ($, on) => {
   engine(on)
@@ -597,7 +621,12 @@ test('control characters in a shown diff are drawn as visible symbols', async ($
         oldLines: 1,
         newStart: 1,
         newLines: 2,
-        lines: ['-plain\r', '+\x1b[31mred\x1b[0m\r', '+page\fbreak\x00'],
+        lines: [
+          '-plain\r',
+          '+\x1b[31mred\x1b[0m\r',
+          '+page\fbreak\x00',
+          '+mid\rline\x7f\x85',
+        ],
       },
     ],
   }
@@ -608,8 +637,32 @@ test('control characters in a shown diff are drawn as visible symbols', async ($
   await ui.press({ key: 'toggle' })
 
   expect(await shownDiffs(ui)).toEqual([
-    '@@ -1,1 +1,2 @@\n-plain\n+␛[31mred␛[0m\n+page␌break␀',
+    '@@ -1,1 +1,2 @@\n-plain\n+␛[31mred␛[0m\n+page␌break␀\n+mid␍line␡�',
   ])
+  await ui.unmount()
+})
+
+// A control character in a file's name would make the surface refuse the open
+// diff, and with it every row of the result; a name keeps even a final CR
+// (macOS's `Icon\r`), shown as `␍`.
+test('a file name with control characters is shown with visible symbols', async ($, on) => {
+  engine(on)
+
+  const odd = { ...firstFile, filePath: '/repo/Icon\r' }
+  const ui = await $.ui.mount({
+    ...result(
+      'Bash',
+      bashWith([odd, { ...firstFile, filePath: '/repo/\x1bx' }]),
+    ),
+    surface: 'terminal',
+  })
+  await ui.press({ key: 'file-0' })
+  await ui.press({ key: 'file-1' })
+
+  expect((await ui.find({ key: 'file-0' }))?.text).toMatch(/Updated Icon␍ /)
+  expect(
+    (await ui.findAll({ type: 'Code' })).map(code => code.props.path),
+  ).toEqual(['/repo/Icon␍', '/repo/␛x'])
   await ui.unmount()
 })
 
@@ -629,32 +682,53 @@ test('a new file with Windows line ends shows its content without them', async (
 
 // Claude Code shows a git step that can move the working tree (checkout,
 // stash, reset, …) as a bare list of files with its own warning; the mod
-// learns the command from the PostToolUse event and leaves such a result be.
+// reads the call's command from the transcript and leaves such a result be.
 test('a Bash call with a git step that moves the tree is drawn untouched', async ($, on) => {
   engine(on)
 
   for (const [command, isFolded] of [
     ['git checkout main', false],
     ['cd repo && git -C . stash pop', false],
+    ['git \\\n  stash pop', false],
+    ['sudo git reset --hard', false],
+    ['(git rebase main)', false],
     ['npm run format', true],
+    ['npm run clean', true],
+    ['npm run format && git commit -m "clean up"', true],
+    ['git log --grep=revert', true],
   ] as const) {
-    await $.classic.PostToolUse({
-      tool_name: 'Bash',
-      tool_input: { command },
-      tool_response: BASH_WITH_DIFF,
-      tool_use_id: `toolu_git_${command}`,
-    })
     const ui = await $.ui.mount({
-      ...result('Bash', BASH_WITH_DIFF),
-      requestId: `toolu_git_${command}`,
+      ...result('Bash', BASH_WITH_DIFF, { command }),
       surface: 'terminal',
     })
 
-    expect([command, (await ui.find({ key: 'file-0' })) !== undefined]).toEqual(
-      [command, isFolded],
-    )
+    expect([
+      command,
+      (await ui.find({ type: 'Text', text: /engine/ }))?.text,
+      (await ui.find({ key: 'file-0' })) !== undefined,
+    ]).toEqual([
+      command,
+      isFolded ? 'engine Bash' : 'engine Bash with diff',
+      isFolded,
+    ])
     await ui.unmount()
   }
+})
+
+// A call the transcript does not hold (left behind a compaction, say) has no
+// command to judge: it is drawn as Claude Code draws it.
+test('a Bash call whose command is unknown is drawn untouched', async ($, on) => {
+  engine(on)
+
+  const mounted = result('Bash', BASH_WITH_DIFF)
+  COMMANDS.delete(mounted.props.tool_use_id)
+  const ui = await $.ui.mount({ ...mounted, surface: 'terminal' })
+
+  expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
+    'engine Bash with diff',
+  )
+  expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  await ui.unmount()
 })
 
 test('files Claude Code names without a diff are listed, and a missing part is said', async ($, on) => {
