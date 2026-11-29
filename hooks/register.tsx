@@ -20,15 +20,17 @@ const countLines = (hunks: readonly Hunk[]) => {
   return { added, removed }
 }
 
-const lines = (n: number) => `${n} line${n === 1 ? '' : 's'}`
+const counted = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 
-// Claude Code's own wording: "Added 2 lines, removed 2 lines".
+// Claude Code's own wording: "Added 2 lines, removed 2 lines"; undefined for a
+// patch of context lines alone, which has no change to sum up.
 const changeSummary = (hunks: readonly Hunk[]) => {
   const { added, removed } = countLines(hunks)
   const parts = [
-    ...(added > 0 ? [`added ${lines(added)}`] : []),
-    ...(removed > 0 ? [`removed ${lines(removed)}`] : []),
+    ...(added > 0 ? [`added ${counted(added, 'line')}`] : []),
+    ...(removed > 0 ? [`removed ${counted(removed, 'line')}`] : []),
   ]
+  if (parts.length === 0) return undefined
   const text = parts.join(', ')
 
   return text.charAt(0).toUpperCase() + text.slice(1)
@@ -37,34 +39,40 @@ const changeSummary = (hunks: readonly Hunk[]) => {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
-// The one line an Edit or Write result folds to; undefined where it shows no
-// diff or content to fold (or its shape is not the one this mod knows).
-const summaryOf = (tool: string, output: unknown): string | undefined => {
-  if (!isRecord(output)) return undefined
+// What an Edit or Write result folds to: its one line, and what a click shows
+// (a diff, or a new file's content).
+type Fold = { text: string; shows: 'diff' | 'content' }
+
+// Undefined where the result shows nothing to fold, was held for review and
+// not written (`staged`: the file is unchanged, which must stay visible), or
+// has a shape this mod does not know.
+const foldOf = (tool: string, output: unknown): Fold | undefined => {
+  if (!isRecord(output) || output.staged === true) return undefined
   const patch = output.structuredPatch
-  const hasPatch = Array.isArray(patch) && patch.length > 0
+  const diff =
+    Array.isArray(patch) && patch.length > 0
+      ? changeSummary(patch as Hunk[])
+      : undefined
 
-  if (tool === 'Edit') {
-    return hasPatch ? changeSummary(patch as Hunk[]) : undefined
+  if (tool === 'Write' && output.type === 'create') {
+    if (typeof output.content !== 'string') return undefined
+    const content = output.content
+    const count =
+      content === '' ? 0 : content.replace(/\n$/, '').split('\n').length
+
+    return { text: `Wrote ${counted(count, 'line')}`, shows: 'content' }
   }
-  if (tool === 'Write') {
-    if (output.type === 'create' && typeof output.content === 'string') {
-      const content = output.content
-      const count =
-        content === '' ? 0 : content.replace(/\n$/, '').split('\n').length
-
-      return `Wrote ${lines(count)}`
-    }
-
-    return hasPatch ? changeSummary(patch as Hunk[]) : undefined
+  if ((tool === 'Edit' || tool === 'Write') && diff !== undefined) {
+    return { text: diff, shows: 'diff' }
   }
 
   return undefined
 }
 
-// The file diffs Claude Code draws under a Bash call that changed files.
+// The file diffs Claude Code draws under a Bash call that changed files; not
+// for a call an abort cut off, which is drawn as Claude Code draws it.
 const bashDiffOf = (output: unknown): BashDiff | undefined => {
-  if (!isRecord(output)) return undefined
+  if (!isRecord(output) || output.interrupted === true) return undefined
   const diff = output.bashEditDiff as BashDiff | undefined
 
   return Array.isArray(diff?.files) && diff.files.length > 0 ? diff : undefined
@@ -80,8 +88,8 @@ export const register: Register = on => {
     if (isErrored || isExpanded === true) return next(e)
 
     const bashDiff = tool === 'Bash' ? bashDiffOf(output) : undefined
-    const summary = summaryOf(tool, output)
-    if (bashDiff === undefined && summary === undefined) return next(e)
+    const fold = foldOf(tool, output)
+    if (bashDiff === undefined && fold === undefined) return next(e)
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const open = memberOf(isOpen, e)
@@ -91,21 +99,23 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           <Button key="toggle" plain dimColor onPress={toggle}>
-            ▾ hide diff
+            ▾ hide {fold?.shows ?? 'diff'}
           </Button>
           {await next(e)}
         </Box>
       )
     }
 
-    if (bashDiff === undefined) {
+    if (fold !== undefined) {
       return (
         <Button key="toggle" plain onPress={toggle}>
           <Text dimColor>▸ </Text>
-          {summary}
+          {fold.text}
         </Button>
       )
     }
+    // Only a Bash result with file diffs is left here.
+    if (bashDiff === undefined) return next(e)
 
     // The command's own output stays; only the diff part is left out.
     const { bashEditDiff, ...withoutDiff } =
@@ -133,9 +143,9 @@ export const register: Register = on => {
           )
         })}
         {bashDiff.moreFiles > 0 && (
-          <Text dimColor> … {bashDiff.moreFiles} more files</Text>
+          <Text dimColor> … {counted(bashDiff.moreFiles, 'more file')}</Text>
         )}
-        {bashEditDiff?.shared === true && (
+        {bashDiff.shared === true && (
           <Text dimColor>
             {' '}
             (a git step in this command can move the working tree)

@@ -248,3 +248,210 @@ test('other tools are drawn untouched', async ($, on) => {
   )
   await ui.unmount()
 })
+
+const WRITE_UPDATE = {
+  type: 'update',
+  filePath: '/repo/notes.md',
+  content: 'one\nzwei\n',
+  structuredPatch: [
+    {
+      oldStart: 1,
+      oldLines: 2,
+      newStart: 1,
+      newLines: 2,
+      lines: [' one', '-two', '+zwei'],
+    },
+  ],
+  originalFile: 'one\ntwo\n',
+}
+
+type DiffFile = (typeof BASH_WITH_DIFF)['bashEditDiff']['files'][number]
+
+const bashWith = (
+  files: readonly object[],
+  diff: { moreFiles?: number; shared?: true } = {},
+  extra: { interrupted?: boolean } = {},
+) => ({
+  ...BASH_WITH_DIFF,
+  interrupted: extra.interrupted ?? false,
+  bashEditDiff: { files, moreFiles: diff.moreFiles ?? 0, ...diff },
+})
+
+const firstFile = BASH_WITH_DIFF.bashEditDiff.files[0] as DiffFile
+
+test('a Bash call cut off by Esc is drawn untouched', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result('Bash', bashWith([firstFile], {}, { interrupted: true })),
+    surface: 'terminal',
+  })
+
+  expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
+    'engine Bash with diff',
+  )
+  expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('an Edit or Write held for review and not written is drawn untouched', async ($, on) => {
+  engine(on)
+
+  for (const [tool, output] of [
+    ['Edit', EDIT],
+    ['Write', WRITE_UPDATE],
+  ] as const) {
+    const ui = await $.ui.mount({
+      ...result(tool, { ...output, staged: true }),
+      surface: 'terminal',
+    })
+
+    expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
+      `engine ${tool}`,
+    )
+    expect(await ui.find({ key: 'toggle' })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('a patch of context lines alone is drawn untouched', async ($, on) => {
+  engine(on)
+
+  const contextOnly = {
+    ...EDIT,
+    structuredPatch: [
+      {
+        oldStart: 1,
+        oldLines: 2,
+        newStart: 1,
+        newLines: 2,
+        lines: [' a', ' b'],
+      },
+    ],
+  }
+  const ui = await $.ui.mount({
+    ...result('Edit', contextOnly),
+    surface: 'terminal',
+  })
+
+  expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
+    'engine Edit',
+  )
+  await ui.unmount()
+})
+
+test('a shown new file offers to hide its content, not a diff', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result('Write', WRITE_CREATE),
+    surface: 'terminal',
+  })
+  await ui.press({ key: 'toggle' })
+
+  expect((await ui.find({ key: 'toggle' }))?.text).toMatch(/hide content/)
+  await ui.unmount()
+})
+
+test('files past the listed ones are counted in the right number', async ($, on) => {
+  engine(on)
+
+  for (const [moreFiles, words] of [
+    [1, /… 1 more file$/],
+    [2, /… 2 more files$/],
+  ] as const) {
+    const ui = await $.ui.mount({
+      ...result('Bash', bashWith([firstFile], { moreFiles })),
+      requestId: `toolu_more_${moreFiles}`,
+      surface: 'terminal',
+    })
+
+    expect((await ui.find({ type: 'Text', text: /more file/ }))?.text).toMatch(
+      words,
+    )
+    await ui.unmount()
+  }
+})
+
+test('an existing file rewritten by Write folds like an Edit', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result('Write', WRITE_UPDATE),
+    surface: 'terminal',
+  })
+
+  expect((await ui.find({ key: 'toggle' }))?.text).toMatch(
+    /Added 1 line, removed 1 line/,
+  )
+  await ui.unmount()
+})
+
+test('a file a command deleted reads as Deleted with its removed lines', async ($, on) => {
+  engine(on)
+
+  const deleted = {
+    filePath: '/repo/gone.txt',
+    deleted: true,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 2,
+        newStart: 0,
+        newLines: 0,
+        lines: ['-a', '-b'],
+      },
+    ],
+  }
+  const ui = await $.ui.mount({
+    ...result('Bash', bashWith([deleted])),
+    surface: 'terminal',
+  })
+
+  expect((await ui.find({ key: 'file-0' }))?.text).toMatch(
+    /Deleted gone\.txt -2$/,
+  )
+  await ui.unmount()
+})
+
+test('a path outside the working directory stays absolute', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result(
+      'Bash',
+      bashWith([{ ...firstFile, filePath: '/elsewhere/x.py' }]),
+    ),
+    surface: 'terminal',
+  })
+
+  expect((await ui.find({ key: 'file-0' }))?.text).toMatch(
+    /Updated \/elsewhere\/x\.py/,
+  )
+  await ui.unmount()
+})
+
+test('a diff a git step may have made keeps its note', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result('Bash', bashWith([firstFile], { shared: true })),
+    surface: 'terminal',
+  })
+
+  expect(await ui.find({ type: 'Text', text: /git step/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a shown Bash diff offers to hide it', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF),
+    surface: 'terminal',
+  })
+  await ui.press({ key: 'file-0' })
+
+  expect((await ui.find({ key: 'toggle' }))?.text).toMatch(/hide diff/)
+  await ui.unmount()
+})
