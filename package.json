@@ -1,0 +1,23 @@
+{
+  "name": "collapse-diffs",
+  "version": "0.1.0",
+  "description": "Collapses the diffs Claude Code draws under Edit, Write and Bash results",
+  "scripts": {
+    "test": "claude plugin test .",
+    "validate": "claude plugin validate .",
+    "typecheck": "tsc -p .",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "knip": "knip"
+  },
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "eslint": "^10.16.0",
+    "knip": "^6.49.0",
+    "prettier": "^3.10.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}

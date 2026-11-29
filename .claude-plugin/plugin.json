@@ -1,0 +1,7 @@
+{
+  "name": "collapse-diffs",
+  "version": "0.1.0",
+  "description": "Collapses the diffs Claude Code draws under Edit, Write and Bash results to one line each; a click shows them",
+  "author": { "name": "Valgard Trontheim" },
+  "types": "./types/index.d.ts"
+}
