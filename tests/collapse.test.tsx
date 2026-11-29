@@ -68,11 +68,14 @@ const BASH_WITH_DIFF = {
 const BASH_PLAIN = { stdout: 'lint-ok', stderr: '', interrupted: false }
 
 // Stands for Claude Code's own drawing of a tool result, beneath the mod: it
-// says which tool it drew and whether a Bash diff was still handed to it.
+// says which tool it drew and whether a Bash diff was still handed to it, and
+// keeps the last output it was handed in `seen`, so a test can check it whole.
 const engine = (on: On) => {
+  const seen: { output?: unknown } = {}
   on('ui.render', { component: 'ToolResult' }, ($, e) => {
     const { Text } = $.ui.resolve(e)
     const output = e.props.output
+    seen.output = output
     const hasDiff =
       typeof output === 'object' && output !== null && 'bashEditDiff' in output
 
@@ -84,6 +87,9 @@ const engine = (on: On) => {
     )
   })
   on('session.cwd', () => ({ value: '/repo' }))
+  on('classic.PostToolUse', () => ({}))
+
+  return seen
 }
 
 const result = (
@@ -150,7 +156,7 @@ test('a press shows the diff, and a second press hides it again', async ($, on) 
   }
 })
 
-test('the full view (ctrl+o) draws the result untouched', async ($, on) => {
+test('a result Claude Code draws in full is drawn untouched', async ($, on) => {
   engine(on)
 
   for (const surface of SURFACES) {
@@ -170,10 +176,9 @@ test('the full view (ctrl+o) draws the result untouched', async ($, on) => {
 test('an errored result is drawn untouched', async ($, on) => {
   engine(on)
 
+  // An output the mod would fold, were the result not an error.
   const ui = await $.ui.mount({
-    ...result('Edit', 'String to replace not found in file.', {
-      isErrored: true,
-    }),
+    ...result('Edit', EDIT, { isErrored: true }),
     surface: 'terminal',
   })
 
@@ -197,7 +202,7 @@ test('a new file from Write shows its line count in place of its content', async
 })
 
 test('a Bash result keeps its output and folds each changed file to a line', async ($, on) => {
-  engine(on)
+  const seen = engine(on)
 
   for (const surface of SURFACES) {
     // Its own instance per surface: a press keeps the diff open for that call.
@@ -210,6 +215,8 @@ test('a Bash result keeps its output and folds each changed file to a line', asy
     expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
       'engine Bash',
     )
+    // Claude Code gets the command's result whole, the diff field alone left out.
+    expect(seen.output).toEqual(BASH_PLAIN)
     expect((await ui.find({ key: 'file-0' }))?.text).toMatch(
       /Updated src\/run\.py \+2 -1/,
     )
@@ -269,11 +276,9 @@ test('a Bash result without file changes is drawn untouched', async ($, on) => {
 test('other tools are drawn untouched', async ($, on) => {
   engine(on)
 
+  // An output an Edit would fold to a line: only the tool's name differs.
   const ui = await $.ui.mount({
-    ...result('Read', {
-      type: 'text',
-      file: { filePath: '/repo/a', content: 'a' },
-    }),
+    ...result('Read', EDIT),
     surface: 'terminal',
   })
 
@@ -313,7 +318,7 @@ const bashWith = (
 
 const firstFile = BASH_WITH_DIFF.bashEditDiff.files[0] as DiffFile
 
-test('a Bash call cut off by Esc is drawn untouched', async ($, on) => {
+test('an interrupted Bash call is drawn untouched', async ($, on) => {
   engine(on)
 
   const ui = await $.ui.mount({
@@ -472,7 +477,9 @@ test('a path outside the working directory stays absolute', async ($, on) => {
   await ui.unmount()
 })
 
-test('a diff a git step may have made keeps its note', async ($, on) => {
+// `shared`: another command ran in the repository at the same time, so these
+// changes may be its; Claude Code's own words for it.
+test('a diff another command may share keeps Claude Code’s note', async ($, on) => {
   engine(on)
 
   const ui = await $.ui.mount({
@@ -480,7 +487,10 @@ test('a diff a git step may have made keeps its note', async ($, on) => {
     surface: 'terminal',
   })
 
-  expect(await ui.find({ type: 'Text', text: /git step/ })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /another/ }))?.text).toMatch(
+    /\(another command ran in this repository at the same time; a change made by either may show under either result\)$/,
+  )
+  expect(await ui.find({ type: 'Text', text: /git step/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -523,4 +533,222 @@ test('the rows the mod draws sit under the tool row, where ⎿ would', async ($,
     )
     await ui.unmount()
   }
+})
+
+// `bashEditDiff` is internal to Claude Code: a release may change its inner
+// shape. The mod must then step aside before it hands Claude Code anything,
+// or the diffs vanish from the transcript.
+test('a Bash diff of a shape the mod does not know is drawn untouched', async ($, on) => {
+  engine(on)
+
+  for (const [name, diff] of [
+    [
+      'hunks null',
+      { files: [{ filePath: '/repo/a', hunks: null }], moreFiles: 0 },
+    ],
+    ['path a number', { files: [{ filePath: 42, hunks: [] }], moreFiles: 0 }],
+    [
+      'lines not strings',
+      {
+        files: [
+          {
+            filePath: '/repo/a',
+            hunks: [
+              {
+                oldStart: 1,
+                oldLines: 1,
+                newStart: 1,
+                newLines: 1,
+                lines: [1],
+              },
+            ],
+          },
+        ],
+        moreFiles: 0,
+      },
+    ],
+    ['no file count', { files: [firstFile] }],
+    ['skipped', { files: [firstFile], moreFiles: 0, skipped: true }],
+  ] as const) {
+    const ui = await $.ui.mount({
+      ...result('Bash', { ...BASH_PLAIN, bashEditDiff: diff }),
+      requestId: `toolu_shape_${name}`,
+      surface: 'terminal',
+    })
+
+    expect([
+      name,
+      (await ui.find({ type: 'Text', text: /engine/ }))?.text,
+    ]).toEqual([name, 'engine Bash with diff'])
+    expect([name, await ui.find({ type: 'Button' })]).toEqual([name, undefined])
+    await ui.unmount()
+  }
+})
+
+// `Code` takes tab and newline as its only control characters; any other,
+// such as the escape of a colour code, would make the surface refuse the row.
+test('control characters in a shown diff are drawn as visible symbols', async ($, on) => {
+  engine(on)
+
+  const coloured = {
+    ...EDIT,
+    structuredPatch: [
+      {
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 2,
+        lines: ['-plain\r', '+\x1b[31mred\x1b[0m\r', '+page\fbreak\x00'],
+      },
+    ],
+  }
+  const ui = await $.ui.mount({
+    ...result('Edit', coloured),
+    surface: 'terminal',
+  })
+  await ui.press({ key: 'toggle' })
+
+  expect(await shownDiffs(ui)).toEqual([
+    '@@ -1,1 +1,2 @@\n-plain\n+␛[31mred␛[0m\n+page␌break␀',
+  ])
+  await ui.unmount()
+})
+
+test('a new file with Windows line ends shows its content without them', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result('Write', { ...WRITE_CREATE, content: 'one\r\ntwo\r\n' }),
+    surface: 'terminal',
+  })
+  await ui.press({ key: 'toggle' })
+
+  expect((await ui.find({ key: 'toggle' }))?.text).toMatch(/Wrote 2 lines/)
+  expect(await shownDiffs(ui)).toEqual(['one\ntwo'])
+  await ui.unmount()
+})
+
+// Claude Code shows a git step that can move the working tree (checkout,
+// stash, reset, …) as a bare list of files with its own warning; the mod
+// learns the command from the PostToolUse event and leaves such a result be.
+test('a Bash call with a git step that moves the tree is drawn untouched', async ($, on) => {
+  engine(on)
+
+  for (const [command, isFolded] of [
+    ['git checkout main', false],
+    ['cd repo && git -C . stash pop', false],
+    ['npm run format', true],
+  ] as const) {
+    await $.classic.PostToolUse({
+      tool_name: 'Bash',
+      tool_input: { command },
+      tool_response: BASH_WITH_DIFF,
+      tool_use_id: `toolu_git_${command}`,
+    })
+    const ui = await $.ui.mount({
+      ...result('Bash', BASH_WITH_DIFF),
+      requestId: `toolu_git_${command}`,
+      surface: 'terminal',
+    })
+
+    expect([command, (await ui.find({ key: 'file-0' })) !== undefined]).toEqual(
+      [command, isFolded],
+    )
+    await ui.unmount()
+  }
+})
+
+test('files Claude Code names without a diff are listed, and a missing part is said', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result('Bash', {
+      ...BASH_PLAIN,
+      bashEditDiff: {
+        files: [firstFile],
+        moreFiles: 4,
+        unavailable: true,
+        changedFiles: [
+          '/repo/src/run.py',
+          '/repo/package-lock.json',
+          '/repo/.env',
+          '/repo/logo.png',
+          '/repo/big.bin',
+        ],
+      },
+    }),
+    surface: 'terminal',
+  })
+
+  // The notes under the file rows start under the rows' text.
+  const notes = (await ui.findAll({ type: 'Text' }))
+    .map(text => text.text)
+    .filter(text => text.startsWith('  '))
+  expect(notes).toEqual([
+    '  package-lock.json',
+    '  .env',
+    '  logo.png',
+    '  … 1 more file',
+    '  (part of the diff is unavailable)',
+  ])
+  await ui.unmount()
+})
+
+test('a patch of several hunks counts and shows them all', async ($, on) => {
+  engine(on)
+
+  const twoHunks = {
+    ...EDIT,
+    structuredPatch: [
+      {
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 1,
+        lines: ['-a', '+b'],
+      },
+      {
+        oldStart: 9,
+        oldLines: 1,
+        newStart: 9,
+        newLines: 2,
+        lines: [' c', '+d'],
+      },
+    ],
+  }
+  const ui = await $.ui.mount({
+    ...result('Edit', twoHunks),
+    surface: 'terminal',
+  })
+
+  expect((await ui.find({ key: 'toggle' }))?.text).toMatch(
+    /Added 2 lines, removed 1 line$/,
+  )
+  await ui.press({ key: 'toggle' })
+  expect(await shownDiffs(ui)).toEqual([
+    '@@ -1,1 +1,1 @@\n-a\n+b\n@@ -9,1 +9,2 @@\n c\n+d',
+  ])
+  await ui.unmount()
+})
+
+test('each Edit opens on its own', async ($, on) => {
+  engine(on)
+
+  const first = await $.ui.mount({
+    ...result('Edit', EDIT),
+    requestId: 'toolu_edit_first',
+    surface: 'terminal',
+  })
+  const second = await $.ui.mount({
+    ...result('Edit', EDIT),
+    requestId: 'toolu_edit_second',
+    surface: 'terminal',
+  })
+  await first.press({ key: 'toggle' })
+
+  expect((await first.find({ key: 'toggle' }))?.text).toMatch(/^▾ /)
+  expect((await second.find({ key: 'toggle' }))?.text).toMatch(/^▸ /)
+  expect(await second.findAll({ type: 'Code' })).toEqual([])
+  await first.unmount()
+  await second.unmount()
 })
