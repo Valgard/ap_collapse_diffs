@@ -6,6 +6,8 @@ const isOpen = { plugin: 'collapse-diffs', key: 'isOpen' } as const
 
 type Hunk = { readonly lines: readonly string[] }
 type BashDiff = NonNullable<BuiltinToolResults['Bash']['bashEditDiff']>
+// One hunk, as Edit's and Write's `structuredPatch` and Bash's diff carry it.
+type PatchHunk = BashDiff['files'][number]['hunks'][number]
 
 const countLines = (hunks: readonly Hunk[]) => {
   let added = 0
@@ -40,33 +42,39 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
 // What an Edit or Write result folds to: its one line, and what a click shows
-// (a diff, or a new file's content).
-type Fold = { text: string; shows: 'diff' | 'content' }
+// under it: the patch as a diff, or a new file's content numbered from 1.
+type Fold = { text: string; path: string; source: string; isDiff: boolean }
 
 // Undefined where the result shows nothing to fold, was held for review and
 // not written (`staged`: the file is unchanged, which must stay visible), or
 // has a shape this mod does not know.
 const foldOf = (tool: string, output: unknown): Fold | undefined => {
   if (!isRecord(output) || output.staged === true) return undefined
-  const patch = output.structuredPatch
-  const diff =
-    Array.isArray(patch) && patch.length > 0
-      ? changeSummary(patch as Hunk[])
-      : undefined
+  if (tool !== 'Edit' && tool !== 'Write') return undefined
+  const path = output.filePath
+  if (typeof path !== 'string') return undefined
 
   if (tool === 'Write' && output.type === 'create') {
     if (typeof output.content !== 'string') return undefined
-    const content = output.content
-    const count =
-      content === '' ? 0 : content.replace(/\n$/, '').split('\n').length
+    const source = output.content.replace(/\n$/, '')
+    const count = source === '' ? 0 : source.split('\n').length
 
-    return { text: `Wrote ${counted(count, 'line')}`, shows: 'content' }
-  }
-  if ((tool === 'Edit' || tool === 'Write') && diff !== undefined) {
-    return { text: diff, shows: 'diff' }
+    return {
+      text: `Wrote ${counted(count, 'line')}`,
+      path,
+      source,
+      isDiff: false,
+    }
   }
 
-  return undefined
+  const patch = output.structuredPatch
+  if (!Array.isArray(patch) || patch.length === 0) return undefined
+  const hunks = patch as PatchHunk[]
+  const text = changeSummary(hunks)
+
+  return text === undefined
+    ? undefined
+    : { text, path, source: unifiedDiff(hunks), isDiff: true }
 }
 
 // The file diffs Claude Code draws under a Bash call that changed files; not
@@ -85,8 +93,8 @@ const UNDER_MARK = 2
 const UNDER_TEXT = 2
 
 // A file's hunks as the unified diff `Code` draws under `format: 'diff'`.
-const unifiedDiff = (hunks: BashDiff['files'][number]['hunks']) =>
-  hunks
+function unifiedDiff(hunks: readonly PatchHunk[]) {
+  return hunks
     .map(hunk =>
       [
         `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
@@ -94,6 +102,7 @@ const unifiedDiff = (hunks: BashDiff['files'][number]['hunks']) =>
       ].join('\n'),
     )
     .join('\n')
+}
 
 const relative = (path: string, cwd: string) =>
   path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path
@@ -110,30 +119,32 @@ export const register: Register = on => {
 
     const { Box, Button, Code, Text } = $.ui.resolve(e)
 
-    // An Edit or Write: one file, drawn by Claude Code itself once shown.
+    // An Edit or Write: one file. Its line turns ▸ into ▾ and the mod draws
+    // the diff under it, as under a Bash result; Claude Code's own drawing
+    // would repeat the line above its diff.
     if (fold !== undefined) {
       const open = memberOf(isOpen, e)
-      const toggle = () => update($, open, shown => !shown)
-
-      if ((await read($, open)) === true) {
-        return (
-          <Box flexDirection="column">
-            <Box key="fold" paddingLeft={UNDER_MARK}>
-              <Button key="toggle" plain dimColor onPress={toggle}>
-                ▾ hide {fold.shows}
-              </Button>
-            </Box>
-            {await next(e)}
-          </Box>
-        )
-      }
+      const isShown = (await read($, open)) === true
 
       return (
-        <Box key="fold" paddingLeft={UNDER_MARK}>
-          <Button key="toggle" plain onPress={toggle}>
-            <Text dimColor>▸ </Text>
+        <Box key="fold" flexDirection="column" paddingLeft={UNDER_MARK}>
+          <Button
+            key="toggle"
+            plain
+            onPress={() => update($, open, isShownNow => !isShownNow)}
+          >
+            <Text dimColor>{isShown ? '▾ ' : '▸ '}</Text>
             {fold.text}
           </Button>
+          {isShown && (
+            <Box paddingLeft={UNDER_TEXT}>
+              {fold.isDiff ? (
+                <Code format="diff" source={fold.source} path={fold.path} />
+              ) : (
+                <Code source={fold.source} path={fold.path} startLine={1} />
+              )}
+            </Box>
+          )}
         </Box>
       )
     }

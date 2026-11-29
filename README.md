@@ -12,9 +12,9 @@ them.
 | `Write` creating a file             | `▸ Wrote 120 lines`                                                           |
 | `Bash` that changed files           | its own output stays; each changed file becomes `▸ Updated src/run.py +17 -5` |
 
-- Click a collapsed line to show the diff; `▾ hide diff` above it collapses it again.
-  Under a Bash result each file opens on its own: a click on its line turns
-  `▸` into `▾` and shows that file's diff below it; a second click hides it.
+- A click on a collapsed line turns `▸` into `▾` and shows the diff (or a new
+  file's content) below it; a second click hides it again. Under a Bash result
+  each changed file has its own line and opens on its own.
 - What is shown stays shown for the rest of the session; a new session starts
   with everything collapsed.
 - The full view (`ctrl+o`) always shows everything, as without the mod.
@@ -25,7 +25,8 @@ them.
 A `ui.render` hook on the `ToolResult` component. For `Edit` and `Write` it
 draws its own line in place of the result; for `Bash` it hands Claude Code the
 result without its `bashEditDiff` field, so the command's output is drawn as
-usual, and adds one line per changed file. `bashEditDiff` is marked internal in
+usual, and adds one line per changed file. A shown diff is drawn by the mod
+itself, with a `Code` element in diff format under its line. `bashEditDiff` is marked internal in
 Claude Code's types: should a release rename it, Bash diffs are simply shown
 again.
 

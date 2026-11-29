@@ -130,14 +130,22 @@ test('a press shows the diff, and a second press hides it again', async ($, on) 
       surface,
     })
 
+    // The line itself turns ▸ into ▾, the diff drawn by the mod under it, as
+    // under a Bash result: Claude Code's own drawing would repeat the line.
     await ui.press({ key: 'toggle' })
-    expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
-      'engine Edit',
+    expect((await ui.find({ key: 'toggle' }))?.text).toMatch(
+      /^▾ Added 2 lines, removed 2 lines/,
     )
-    expect((await ui.find({ key: 'toggle' }))?.text).toMatch(/hide diff/)
+    expect(
+      (await ui.findAll({ type: 'Code' })).map(code => code.props.source),
+    ).toEqual([
+      '@@ -1,4 +1,4 @@\n ctx\n-old one\n-old two\n+new one\n+new two\n ctx',
+    ])
+    expect(await ui.find({ type: 'Text', text: /engine/ })).toBeUndefined()
 
     await ui.press({ key: 'toggle' })
-    expect(await ui.find({ type: 'Text', text: /engine/ })).toBeUndefined()
+    expect((await ui.find({ key: 'toggle' }))?.text).toMatch(/^▸ /)
+    expect(await ui.findAll({ type: 'Code' })).toEqual([])
     await ui.unmount()
   }
 })
@@ -366,7 +374,7 @@ test('a patch of context lines alone is drawn untouched', async ($, on) => {
   await ui.unmount()
 })
 
-test('a shown new file offers to hide its content, not a diff', async ($, on) => {
+test('a shown new file shows its content, numbered from line 1', async ($, on) => {
   engine(on)
 
   const ui = await $.ui.mount({
@@ -375,7 +383,14 @@ test('a shown new file offers to hide its content, not a diff', async ($, on) =>
   })
   await ui.press({ key: 'toggle' })
 
-  expect((await ui.find({ key: 'toggle' }))?.text).toMatch(/hide content/)
+  expect((await ui.find({ key: 'toggle' }))?.text).toMatch(/^▾ Wrote 3 lines/)
+  const [code, ...rest] = await ui.findAll({ type: 'Code' })
+  expect(rest).toEqual([])
+  expect(code?.props).toMatchObject({
+    source: 'one\ntwo\nthree',
+    path: '/repo/notes.md',
+    startLine: 1,
+  })
   await ui.unmount()
 })
 
