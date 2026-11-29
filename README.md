@@ -1,9 +1,9 @@
 # collapse-diffs
 
 A Claude Code mod that keeps the transcript readable: the diffs Claude Code
-draws under `Edit`, `Write` and `Bash` results are collapsed to one line each,
-and a click shows them. Large diffs push the conversation off the screen: a
-single Bash call that edits a few files can fill the terminal, and Claude's
+draws under `Edit`, `Write` and `Bash` results are collapsed to one line per
+file, and a click shows them. Large diffs push the conversation off the screen:
+a single Bash call that edits a few files can fill the terminal, and Claude's
 explanations between the calls get lost.
 
 ## Install
@@ -34,34 +34,46 @@ block of your user settings.
   hides it again.
 - Under a Bash result each changed file has its own line and opens on its own.
   It reads `Created`, `Deleted` or `Updated`, with the path relative to the
-  working directory when the file is inside it. A dim `… N more files` counts
-  files Claude Code reports without a diff, and a dim note marks a command
-  whose git step can move the working tree.
+  working directory when the file is inside it. Below the files the mod keeps
+  what Claude Code says about the rest: up to three more changed files it has
+  no diff for, a dim `… N more files` for the others, when part of the diff is
+  unavailable, and when another command ran in the repository at the same
+  time.
+- Control characters in a shown diff, such as the escape of a colour code, are
+  drawn as visible symbols (`␛`); Windows line ends are dropped.
 - Where Claude Code draws a result in full, which its types name as the
   `ctrl+o` transcript and `--verbose`, the mod steps aside; not yet confirmed
   live (see [open questions](docs/architecture.md#open-questions-unverified)).
-- Drawn as Claude Code draws them: errors (a refusal at the permission dialog
-  counts as one), an interrupted Bash call, an `Edit` or `Write` held for
-  review and not written (`staged`), a patch without added or removed lines, a
-  Bash call that changed no file, and every other tool.
+- Drawn as Claude Code draws them:
+  - errors (per Claude Code's types, a refusal at the permission dialog counts
+    as one);
+  - a Bash call marked interrupted, and one whose git step can move the working
+    tree (`git checkout`, `stash`, `reset` and the like), which Claude Code
+    shows as a bare list of files with its own warning;
+  - an `Edit` or `Write` held for review and not written (`staged`), and a
+    patch with no hunks or without added or removed lines;
+  - a Bash call that changed no file, a result whose shape the mod does not
+    know, and every other tool.
 - Not collapsed, by design: diffs a command prints itself (`git diff` output in
   stdout) and diffs in permission dialogs.
 - What is shown stays shown for the rest of the session; a new session starts
-  with everything collapsed.
+  with everything collapsed (a resumed session: see the open questions).
 
 ## How it works
 
 A `ui.render` hook on Claude Code's `ToolResult` component. For `Edit` and
-`Write` it draws its own line in place of the result. For `Bash` it hands
-Claude Code the result without its `bashEditDiff` field, so the command's
-output is drawn as usual, and adds one line per changed file. A shown diff is
-drawn by the mod with a `Code` element in diff format; whether it is shown is
-a `$.state` value per result, and per file under Bash.
+`Write` it draws its own line in place of the result. For `Bash` it checks the
+`bashEditDiff` field whole, then hands Claude Code the result without it, so
+the command's output is drawn as usual, and adds one line per changed file. A
+shown diff is drawn by the mod with a `Code` element in diff format; whether it
+is shown is a `$.state` value per result, and per file under Bash. The command
+behind a Bash result, which the result does not carry, comes from Claude
+Code's `PostToolUse` event.
 
-`bashEditDiff` is marked internal in Claude Code's types: should a release
-rename it, Bash diffs are shown in full again, and `npm run typecheck` fails
-until the mod follows the rename. Decisions, known limits and open questions:
-[docs/architecture.md](docs/architecture.md).
+`bashEditDiff` is marked internal in Claude Code's types. Should a release
+rename it or change its shape, Bash diffs are shown in full again, and a rename
+also makes `npm run typecheck` fail until the mod follows it. Decisions, known
+limits and open questions: [docs/architecture.md](docs/architecture.md).
 
 ## Development
 
@@ -70,15 +82,9 @@ The dev tools need Node.js and npm.
 ```sh
 npm install
 npm test               # claude plugin test .
-npm run validate       # claude plugin validate .
-npm run typecheck      # tsc -p .
-npm run lint           # eslint .
-npm run format         # prettier --write .
-npm run format:check   # prettier --check .
-npm run knip           # unused files, exports and dependencies
 ```
 
-`npm run typecheck` needs `.claude-plugin/types/`, which Claude Code writes
-when it first loads the mod; `npm test` and `npm run validate` work without
-it. Layout, loader rules, test patterns and workflow:
-[docs/development.md](docs/development.md).
+`npm test` and `npm run validate` work on a fresh clone; `npm run typecheck`
+needs `.claude-plugin/types/`, which Claude Code writes when it first loads the
+mod. Every script, the layout, the loader rules, the test patterns and the
+workflow: [docs/development.md](docs/development.md).

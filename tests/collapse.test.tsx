@@ -510,8 +510,7 @@ test('a second press on a file hides its diff again', async ($, on) => {
   await ui.unmount()
 })
 
-// Claude Code draws its result rows behind a `⎿` two cells in from the tool
-// row's bullet; the mod's own rows sit there too, `▸` where `⎿` would be.
+// Pins the prop only; how it lines up was checked live.
 test('the rows the mod draws sit under the tool row, where ⎿ would', async ($, on) => {
   engine(on)
 

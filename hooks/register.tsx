@@ -102,6 +102,8 @@ const foldOf = (tool: string, output: unknown): Fold | undefined => {
 
   if (tool === 'Write' && output.type === 'create') {
     if (typeof output.content !== 'string') return undefined
+    // A final newline ends the last line rather than starting an empty one:
+    // 'a\nb\n' is two lines, and `Code` draws no blank last row.
     const source = visible(output.content).replace(/\n$/, '')
     const count = source === '' ? 0 : source.split('\n').length
 
@@ -125,7 +127,9 @@ const foldOf = (tool: string, output: unknown): Fold | undefined => {
 // The file diffs Claude Code draws under a Bash call that changed files, when
 // every part of them has the shape this mod reads. `bashEditDiff` is internal
 // to Claude Code, so a release may change it; any other shape is drawn by
-// Claude Code itself, as is a call an abort cut off or a diff it skipped.
+// Claude Code itself, as is a diff it skipped and a result marked interrupted:
+// a cut-off run's diff is partial (in 2.1.332 such a result carries no file
+// diff at all, so that check is a safeguard).
 const bashDiffOf = (output: unknown): BashDiff | undefined => {
   if (!isRecord(output) || output.interrupted === true) return undefined
   const diff = output.bashEditDiff
@@ -238,7 +242,10 @@ export const register: Register = on => {
     // Everything that reads the diff runs before `next`: once Claude Code has
     // drawn the output without it, a failure here would leave no diff at all.
     const cwd = await $.session.cwd()
-    // One member per changed file, keyed `<tool_use_id>/<index>`.
+    // One member per changed file, keyed `<tool_use_id>/<index>`: `memberOf`
+    // keys by `requestId`, so a stand-in `{ requestId }` names the file's
+    // member. `memberOf` stays written out at each `read` and `update`: the
+    // loader refuses a helper that builds the reference.
     const fileKey = (index: number) => ({
       requestId: `${e.requestId}/${index}`,
     })
