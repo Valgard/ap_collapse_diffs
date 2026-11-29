@@ -12,8 +12,8 @@
 | ------------------------------------- | ------------------------------------------------------------------------ |
 | `.claude-plugin/plugin.json`          | Manifest: name, version, description, author; `types` names the contract |
 | `hooks/hooks.json`                    | Lists the hook modules: `./register.tsx`                                 |
-| `hooks/register.tsx`                  | The whole mod: `ui.render` on `ToolResult`, `classic.PostToolUse`        |
-| `types/index.d.ts`                    | State contract: the families `isOpen` and `movesTree`                    |
+| `hooks/register.tsx`                  | The whole mod: the `ui.render` hook on `ToolResult`                      |
+| `types/index.d.ts`                    | State contract: the family `isOpen`                                      |
 | `tests/collapse.test.tsx`             | Test-kit tests, run by `claude plugin test`                              |
 | `package.json`, `package-lock.json`   | Scripts and dev dependencies; no runtime dependencies                    |
 | `tsconfig.json`                       | TypeScript settings, including `.claude-plugin/types`                    |
@@ -58,8 +58,8 @@ and the linter do not:
   scanned.
 - `read` and `update` need a reference the loader can read statically: a
   literal, or `atom` / `memberOf` / `derive` right at the call or in a `const`
-  of the file. A helper function that builds a reference is refused, which is
-  why `memberOf(isOpen, fileKey(index))` is written out at each call.
+  of the file. A local `const open = memberOf(…)` in the hook is fine; a
+  helper function that builds or returns a reference is refused.
 - In a reference, `plugin` and `key` are literals; only a member's `id` may be
   computed.
 - The state contract `types/index.d.ts` exports types only; `export {}` is
@@ -69,14 +69,15 @@ and the linter do not:
 
 - `engine(on)` registers a stand-in beneath the mod: a `ToolResult` renderer
   that draws `engine <tool>`, plus ` with diff` while `bashEditDiff` still
-  reaches it, a `session.cwd` hook that answers `{ value: '/repo' }`, and an
-  empty bottom for `classic.PostToolUse`. A test sees from it whether the mod
-  called `next`; the `seen.output` it returns is the last output handed over,
-  to check whole.
+  reaches it, a `session.cwd` hook that answers `{ value: '/repo' }`, and a
+  `session.messages` hook that answers with the Bash calls in `COMMANDS`. A
+  test sees from it whether the mod called `next`; the `seen.output` it
+  returns is the last output handed over, to check whole.
+- `result(tool, output, extra)` builds a mount with a fresh call id each time
+  and, for Bash, records the call's command (`extra.command`, by default
+  `npm run format`) in `COMMANDS`, so the mod finds it in the transcript.
 - A hook answering a call on `$` returns `{ value }`; one for an event returns
   the event's own result.
-- A classic event is raised with `$.classic.<Event>(…)`, as
-  `$.classic.PostToolUse({ tool_name, tool_input, tool_response, tool_use_id })`.
 - An errored result's `output` is a string.
 - State follows the `requestId`: within one test, give each surface or case
   its own `requestId`. Every `test(...)` starts with fresh state.
@@ -104,15 +105,16 @@ and the linter do not:
    `bashEditDiff` (`files`, `hunks`, `moreFiles`, `changedFiles`, `shared`,
    `unavailable`, `skipped`) and `interrupted`, and `Edit`'s and `Write`'s
    `structuredPatch`, `staged`, `type` and `content`. In
-   `claude-code/index.d.ts`, check `ToolResult` (`isErrored`, `isExpanded`),
-   `CodeProps` and `memberOf`. The folder's own `.gitignore` ignores every
+   `claude-code/index.d.ts`, check `ToolResult` (`isErrored`, `isExpanded`,
+   `tool_use_id`), `CodeProps`, `memberOf`, and `SessionMessage` /
+   `ToolUseSummary` (`toolUses`, `tool_use_id`, `input`). The folder's own `.gitignore` ignores every
    file in it, so search it with a tool that does not honour `.gitignore`
    (`command grep`, `rg --no-ignore`); otherwise a search finds nothing and
    reads as "removed".
 3. Run every check: format, typecheck, lint, knip, validate, test.
 4. Check one file-changing Bash call live, and one with a git step such as
    `git stash`: what Claude Code's notes mean, and which git steps it warns
-   about (`MOVES_TREE`), is not in the types.
+   about (`TREE_MOVING`), is not in the types.
 
 ## Conventions
 
@@ -120,6 +122,7 @@ and the linter do not:
   an unknown shape goes to `next(e)`. Under Bash, build everything the hook
   draws before it calls `next`.
 - Pass every text from a diff, a path or a file's content through `visible`
+  (names, paths, including `Code`'s `path`) or `visibleLines` (a file's lines)
   before it reaches `Code` or `Text`.
 - Derive types from Claude Code's declarations
   (`BuiltinToolResults['Bash']['bashEditDiff']`, `PatchHunk`) instead of

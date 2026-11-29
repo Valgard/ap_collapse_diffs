@@ -3,10 +3,9 @@
 ## Overview
 
 The mod is one hook module, `hooks/register.tsx`, listed in
-`hooks/hooks.json`. It registers two hooks.
-
-`ui.render` on the `ToolResult` component, the block Claude Code draws under a
-standalone tool row, handles each result like this:
+`hooks/hooks.json`. Its one hook, `ui.render` on the `ToolResult` component
+(the block Claude Code draws under a standalone tool row), handles each result
+like this:
 
 1. An errored result, or one with `isExpanded === true`, goes to `next(e)`:
    Claude Code draws it as usual.
@@ -15,43 +14,38 @@ standalone tool row, handles each result like this:
    or from a new file's content. It draws one row, such as
    `▸ Added 2 lines, removed 2 lines` or `▸ Wrote 3 lines`, and does not call
    `next`. Open, the same row reads `▾ …` and a `Code` element under it draws
-   the diff
-   (`format: 'diff'`, syntax colours from `path`) or the new file's content
-   numbered from line 1.
+   the diff (`format: 'diff'`, syntax colours from `path`) or the new file's
+   content numbered from line 1.
 3. `Bash`: the mod reads `bashEditDiff` only when every part of it has the
    shape it knows (files, paths, hunks, lines, counts) and the result is
    neither marked interrupted nor `skipped`; otherwise the result goes to
-   `next(e)`. A result whose command has a git step that can move the working
-   tree goes to `next(e)` too.
-4. For the rest, the mod first builds everything it draws: one row per file,
+   `next(e)`.
+4. It then looks up the call's command in the session's transcript
+   (`$.session.messages()`, cached by `tool_use_id`). A command it cannot
+   find, or one with a git step that can move the working tree, sends the
+   result to `next(e)` as well.
+5. For the rest, the mod first builds everything it draws: one row per file,
    `▸ Updated src/run.py +17 -5` (`Created` / `Deleted` / `Updated`, the path
    bold and relative to `$.session.cwd()` when under it, `+N` in the theme
    colour `success` and `-M` in `error`, each only when above 0), the open
    diffs, and the notes below them. Only then does it call `next()` with the
    result minus `bashEditDiff`, so Claude Code draws stdout and the rest as
    usual, and the mod's rows follow.
-5. The notes: up to three changed files Claude Code names without a diff
+6. The notes: up to three changed files Claude Code names without a diff
    (`changedFiles` not among `files`), `… N more files` for the others,
    `(part of the diff is unavailable)` when `unavailable` is set, and Claude
    Code's own note when `shared` is set: another command ran in the repository
    at the same time.
-6. Every text the mod hands to `Code` or `Text` from a diff, a path or a new
-   file passes through `visible`: a carriage return that ends a line is
-   dropped, any other control character but tab and newline is drawn as its
-   Unicode control picture (`␛`), a C1 control as `�`.
+7. Every text the mod hands to `Code` or `Text` from a diff, a path or a new
+   file passes through `visible`, which draws any control character but tab
+   and newline as its Unicode control picture (`␛`, `␍`), a C1 control as
+   `�`. For a file's lines (`visibleLines`) a carriage return that ends a line
+   is dropped first, as a Windows line end.
 
-`classic.PostToolUse` takes the command of each Bash call, which a
-`ToolResult` does not carry. When it matches `MOVES_TREE`, the git
-subcommands after which Claude Code shows a bare list of files with its own
-warning, the hook sets that call's member of the `$.state` family
-`collapse-diffs.movesTree`. The hook always passes the event on, and a `.catch`
-lets the call go on should it fail.
-
-Open or closed lives in the `$.state` family `collapse-diffs.isOpen`. Both
-families are declared in `types/index.d.ts`. Drawing reads a member, which
-subscribes the row; a press flips it with `update`. The member id is the
-`tool_use_id` for an `Edit` or `Write` and `<tool_use_id>/<index>` for a file
-under a Bash result.
+Open or closed lives in the `$.state` family `collapse-diffs.isOpen`, declared
+in `types/index.d.ts`. Drawing reads a member, which subscribes the row; a
+press flips it with `update`. The member id is the `tool_use_id` for an `Edit`
+or `Write` and `<tool_use_id>/<index>` for a file under a Bash result.
 
 All rows the mod draws sit in one box indented by `UNDER_MARK = 2`, so `▸`
 stands where Claude Code draws its `⎿`. An open diff and the notes are
@@ -78,7 +72,7 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
 
 - Every case the mod does not recognise goes to `next(e)` and is drawn as
   without the mod: another tool, an `output` that is not an object, a
-  `bashEditDiff` of another shape.
+  `bashEditDiff` of another shape, a Bash call whose command is unknown.
 - **Why the whole shape is checked first:** once the mod has called `next`
   with the result minus `bashEditDiff`, a failure in its own rows would leave
   the output drawn with no diff at all, and Claude Code keeps that last `next`
@@ -129,40 +123,52 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
 - **Why:** module variables start over when the mod's code reloads; `$.state`
   is held by the host for the session and, per Claude Code's types, survives a
   hot reload. `$.store` would persist across sessions, and a new session
-  should start collapsed.
+  should start collapsed. (The command cache is a module variable on purpose:
+  after a reload the transcript is simply read again.)
 
 ### 10. Leave to Claude Code what folding would hide
 
 - **Staged:** a collapsed `▸ Added 2 lines` on a result held for review would
   read like a successful edit, though the file is unchanged.
-- **Interrupted:** a cut-off run's diff is partial. In 2.1.332 such a result
-  carries no file diff at all, so this check is a safeguard.
+- **Interrupted:** a cut-off run's diff is partial. A static read of 2.1.332
+  suggests such a result carries no file diff at all, so this check is a
+  safeguard.
 - **A patch with no hunks or no added or removed lines:** there is no change
   to sum up.
 - **Rejected:** folding them like any other result, which an earlier version
   did.
 
-### 11. Learn a Bash call's command from `PostToolUse`
+### 11. Read a Bash call's command from the transcript
 
 - **Why:** Claude Code shows a git step that can move the working tree
   (`checkout`, `switch`, `stash`, `pull`, `merge`, `rebase`, `reset`,
   `restore`, `clean`, `cherry-pick`, `revert`) as a bare list of files with a
   warning that the changes may be the step's, not edits. It decides that from
   the command, which a `ToolResult` does not carry, so the mod cannot draw the
-  warning itself and leaves such a result to Claude Code. `MOVES_TREE` matches
-  more loosely than Claude Code does: a false hit only leaves a result
-  unfolded.
-- **Rejected:** a hook on `tool.call`, which per Claude Code's types turns off
-  a Bash call's move to the background and its live output; and
-  `gitOperation`, which reports merges and rebases only.
+  warning itself and leaves such a result to Claude Code. The transcript
+  (`$.session.messages()`) holds every call's input by `tool_use_id`, in a
+  resumed session too, and a call it does not hold is left alone.
+- **How:** `movesTree` joins lines a backslash continues, splits the command
+  into shell segments at `;`, `&`, `|`, newlines and parentheses, skips
+  runners (`sudo`, `env`, …), assignments and git's own options, and checks the
+  git subcommand. `git commit -m "clean up"` or `npm run clean` is no hit.
+- **Rejected:**
+  - a hook on `tool.call`, which per Claude Code's types turns off a Bash
+    call's move to the background and its live output;
+  - recording the command from `PostToolUse` in `$.state`, which an earlier
+    version did: after a resume, a mid-session enable or a refused write there
+    was no record, and the mod folded such a step without the warning;
+  - `gitOperation`, which reports merges and rebases only.
 
 ### 12. Control characters drawn as symbols
 
 - **Why:** `Code` and `Text` take tab and newline as their only control
   characters. Any other, such as the escape of a colour code in a test
-  snapshot, makes the surface refuse the whole row, which would take every row
-  of that result with it.
-- **Rejected:** dropping them, which would change what the diff says.
+  snapshot or the carriage return in macOS's `Icon\r`, makes the surface
+  refuse the whole row, which would take every row of that result with it.
+- **Rejected:** dropping them, which would change what the diff or the name
+  says. Only a carriage return that ends a line of a file is dropped, as a
+  Windows line end.
 
 ## Non-goals
 
@@ -175,17 +181,27 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
 - `bashEditDiff` is `@internal` in Claude Code's types. A rename or a new
   shape shows Bash diffs in full again; a rename also makes
   `npm run typecheck` fail, which is the signal to follow it.
-- `MOVES_TREE` copies Claude Code's list of git subcommands as of 2.1.332. In
-  a resumed session the `PostToolUse` state of earlier calls is gone, so such
-  a call's files are folded without Claude Code's warning.
+- `TREE_MOVING` copies Claude Code's list of git subcommands as of 2.1.332,
+  and `movesTree` reads a command more simply than a shell does (quotes are
+  not parsed). A miss folds such a step without Claude Code's warning; a false
+  hit only leaves a result unfolded.
+- A Bash call outside the newest 4096 transcript entries, or left behind a
+  compaction, has no command the mod can read: its diff is drawn in full.
+- The transcript is read once per Bash result the mod has not seen; the
+  commands are then cached for the session's module lifetime.
 - Removing `bashEditDiff` also removes what Claude Code draws only beside the
   diffs, such as its one-time note that the file list is a convenience view.
   For a command with no output of its own, Claude Code may then draw
   `(No output)` above the mod's rows.
 - Changed files beyond the three named are only counted; they have no diff to
-  open.
+  open. An empty created or deleted file opens an empty diff.
 - A shown diff or new file is drawn whole, not shortened as Claude Code's
-  compact view shortens it, and `Code` draws at most 100,000 characters.
+  compact view shortens it. Per Claude Code's types a tree draws at most
+  100,000 characters, cuts the rest with a note, and drops rows that no longer
+  fit while such a diff is open.
+- A change from Windows to Unix line ends shows as removed and added lines
+  that read the same, since a line-ending carriage return is dropped.
+  Bidirectional and zero-width characters are drawn as they are.
 - Where a surface does not report `isExpanded`, the mod collapses.
 - `UNDER_MARK` is an observed value. If Claude Code moves its result mark, the
   mod's rows no longer line up under it.
@@ -199,9 +215,11 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   `--verbose` in real use. Only the test kit and the types back this.
 - Clicks and looks outside the fullscreen layout, and on the desktop (test kit
   only), VS Code and mobile surfaces.
-- What a resumed session shows.
-- Whether real staged results look like the test fixtures. A static read of
-  2.1.332 suggests interrupted results carry no file list; not confirmed live.
+- What a resumed session shows, and whether its transcript holds every
+  earlier Bash call's input.
+- Whether real staged results look like the test fixtures, and whether real
+  interrupted results carry no file list, as a static read of 2.1.332
+  suggests.
 - Per Claude Code's types, an expanded `ToolGroup` draws its rows' output
   inline, without a `ToolResult`. Whether an `Edit` or a file-changing Bash
   call ever lands in a group is open.
