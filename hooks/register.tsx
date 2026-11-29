@@ -166,33 +166,113 @@ const TREE_MOVING = new Set([
   'cherry-pick',
   'revert',
 ])
-// Words that run the command after them.
-const RUNNERS = new Set(['sudo', 'command', 'env', 'exec', 'nohup', 'time'])
+// Words that open a command before the one that runs: runners and the shell's
+// own keywords.
+const OPENERS = new Set([
+  'sudo',
+  'command',
+  'env',
+  'exec',
+  'nohup',
+  'time',
+  'if',
+  'then',
+  'else',
+  'elif',
+  'do',
+  'while',
+  'until',
+  '{',
+  '!',
+])
 // git's own options that take the next word as their value.
 const GIT_VALUED = new Set(['-C', '-c', '--git-dir', '--work-tree'])
 
-// Whether any shell segment of a command runs such a git step: lines joined
-// where a backslash continues them, segments split at `;`, `&`, `|`, newlines
-// and parentheses, then runners, assignments and git's own options skipped.
-const movesTree = (command: string) =>
-  command
-    .replace(/\\\r?\n/g, ' ')
-    .split(/[;&|\n()]/)
-    .some(segment => {
-      const words = segment.trim().split(/\s+/)
-      const word = (at: number) => words[at] ?? ''
-      let at = 0
-      while (RUNNERS.has(word(at)) || /^\w+=/.test(word(at))) at += 1
-      if (!/(^|\/)git$/.test(word(at))) return false
+// A command's simple commands, each as its words: quotes hold a word together
+// and are removed, a backslash escapes the next character and joins a line it
+// ends, and `;`, `&`, `|`, `(`, `)` and newlines outside quotes end a command.
+const simpleCommands = (command: string) => {
+  const found: string[][] = [[]]
+  let word = ''
+  let isInWord = false
+  let quote: string | undefined
+  const endWord = () => {
+    if (isInWord) found[found.length - 1]?.push(word)
+    word = ''
+    isInWord = false
+  }
+  for (let at = 0; at < command.length; at += 1) {
+    const character = command.charAt(at)
+    if (quote !== undefined) {
+      if (character === quote) quote = undefined
+      else if (character === '\\' && quote === '"') word += command.charAt(++at)
+      else word += character
+    } else if (character === '"' || character === "'") {
+      quote = character
+      isInWord = true
+    } else if (character === '\\') {
       at += 1
-      while (word(at).startsWith('-')) at += GIT_VALUED.has(word(at)) ? 2 : 1
+      if (command.charAt(at) !== '\n') {
+        word += command.charAt(at)
+        isInWord = true
+      }
+    } else if (/[;&|()\n]/.test(character)) {
+      endWord()
+      found.push([])
+    } else if (/\s/.test(character)) {
+      endWord()
+    } else {
+      word += character
+      isInWord = true
+    }
+  }
+  endWord()
 
-      return TREE_MOVING.has(word(at))
-    })
+  return found
+}
 
-// Bash commands by tool_use_id, as the transcript holds them. A module
-// variable: after a reload the transcript is simply read again.
-const commands = new Map<string, string>()
+// Whether any simple command of a command runs such a git step, past its
+// openers, assignments and git's own options. Claude Code parses the command
+// with a real shell parser; this reads the common forms the same way.
+const movesTree = (command: string) =>
+  simpleCommands(command).some(words => {
+    const word = (at: number) => words[at] ?? ''
+    let at = 0
+    while (OPENERS.has(word(at)) || /^\w+=/.test(word(at))) at += 1
+    if (!/(^|\/)git$/.test(word(at))) return false
+    at += 1
+    while (word(at).startsWith('-')) at += GIT_VALUED.has(word(at)) ? 2 : 1
+
+    return TREE_MOVING.has(word(at))
+  })
+
+// Bash commands by tool_use_id, as the transcript holds them; `null` for a
+// call it does not hold, so that is not read for again on every redraw. A
+// module variable: after a reload the transcript is simply read again.
+const commands = new Map<string, string | null>()
+// The ids rows are waiting for, and the one read that serves them all.
+const wanted = new Set<string>()
+let reading: Promise<void> | undefined
+
+// Takes every Bash command from a read of the transcript; anything of another
+// shape is passed over.
+const learn = (messages: unknown) => {
+  if (!Array.isArray(messages)) return
+  for (const message of messages) {
+    if (!isRecord(message) || !Array.isArray(message.toolUses)) continue
+    for (const use of message.toolUses) {
+      if (
+        isRecord(use) &&
+        use.tool === 'Bash' &&
+        typeof use.tool_use_id === 'string' &&
+        isRecord(use.input) &&
+        typeof use.input.command === 'string'
+      ) {
+        commands.set(use.tool_use_id, use.input.command)
+      }
+    }
+  }
+}
 
 // Claude Code draws a result's rows behind `⎿`, two cells in from the tool
 // row's bullet; the mod's rows start there, so `▸` stands where `⎿` would.
@@ -253,17 +333,24 @@ export const register: Register = on => {
     // call as a bare list of files with its own warning, which only it can
     // draw. The command is not among a result's props; the transcript holds
     // it. A call it does not hold (left behind a compaction) is left alone.
+    // Rows drawn meanwhile share one read: the newest rows first, which hold
+    // a call just made, the whole transcript only for a call they miss.
     if (!commands.has(tool_use_id)) {
-      for (const message of await $.session.messages()) {
-        for (const use of message.toolUses) {
-          if (use.tool === 'Bash' && typeof use.input.command === 'string') {
-            commands.set(use.tool_use_id, use.input.command)
-          }
+      wanted.add(tool_use_id)
+      reading ??= (async () => {
+        learn(await $.session.messages({ last: 64 }))
+        if ([...wanted].some(id => !commands.has(id))) {
+          learn(await $.session.messages())
         }
-      }
+        for (const id of wanted) if (!commands.has(id)) commands.set(id, null)
+        wanted.clear()
+      })().finally(() => {
+        reading = undefined
+      })
+      await reading
     }
     const command = commands.get(tool_use_id)
-    if (command === undefined || movesTree(command)) return next(e)
+    if (typeof command !== 'string' || movesTree(command)) return next(e)
 
     // Claude Code draws a command's diffs only all together, so the mod draws
     // each file's under its own row: a press shows that file's diff alone.

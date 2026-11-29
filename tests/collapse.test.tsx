@@ -75,7 +75,7 @@ const COMMANDS = new Map<string, string>()
 // keeps the last output it was handed in `seen`, so a test can check it whole.
 // It also answers the session's cwd, and its messages with the Bash calls.
 const engine = (on: On) => {
-  const seen: { output?: unknown } = {}
+  const seen: { output?: unknown; reads: number } = { reads: 0 }
   on('ui.render', { component: 'ToolResult' }, ($, e) => {
     const { Text } = $.ui.resolve(e)
     const output = e.props.output
@@ -91,19 +91,23 @@ const engine = (on: On) => {
     )
   })
   on('session.cwd', () => ({ value: '/repo' }))
-  on('session.messages', () => ({
-    value: [
-      {
-        role: 'assistant',
-        text: '',
-        toolUses: [...COMMANDS].map(([tool_use_id, command]) => ({
-          tool_use_id,
-          tool: 'Bash',
-          input: { command },
-        })),
-      },
-    ],
-  }))
+  on('session.messages', () => {
+    seen.reads += 1
+
+    return {
+      value: [
+        {
+          role: 'assistant',
+          text: '',
+          toolUses: [...COMMANDS].map(([tool_use_id, command]) => ({
+            tool_use_id,
+            tool: 'Bash',
+            input: { command },
+          })),
+        },
+      ],
+    }
+  })
 
   return seen
 }
@@ -696,6 +700,14 @@ test('a Bash call with a git step that moves the tree is drawn untouched', async
     ['npm run clean', true],
     ['npm run format && git commit -m "clean up"', true],
     ['git log --grep=revert', true],
+    // Shell keywords open a command as runners do; quotes hold one word.
+    ['for f in a.py; do git checkout "$f"; done', false],
+    ['if test -f x; then git stash; fi', false],
+    ['{ git stash; }', false],
+    ['! git stash', false],
+    ['git -C "/path with space" checkout main', false],
+    ["git -c 'user.name=A B' revert HEAD", false],
+    ["git commit -m 'a; git stash'", true],
   ] as const) {
     const ui = await $.ui.mount({
       ...result('Bash', BASH_WITH_DIFF, { command }),
@@ -729,6 +741,38 @@ test('a Bash call whose command is unknown is drawn untouched', async ($, on) =>
   )
   expect(await ui.find({ type: 'Button' })).toBeUndefined()
   await ui.unmount()
+})
+
+// One read learns every Bash command the transcript holds, so the results
+// drawn after it need no read of their own.
+test('one read of the transcript serves every Bash result', async ($, on) => {
+  const seen = engine(on)
+
+  const mounts = [1, 2, 3].map(() => result('Bash', BASH_WITH_DIFF))
+  for (const mounted of mounts) {
+    const ui = await $.ui.mount({ ...mounted, surface: 'terminal' })
+    expect(await ui.find({ key: 'file-0' })).toBeDefined()
+    await ui.unmount()
+  }
+
+  expect(seen.reads).toBe(1)
+})
+
+// A command the transcript does not hold stays unknown: it is not read for
+// again on every redraw.
+test('a command the transcript lacks is not read for again', async ($, on) => {
+  const seen = engine(on)
+
+  const mounted = result('Bash', BASH_WITH_DIFF)
+  COMMANDS.delete(mounted.props.tool_use_id)
+  const first = await $.ui.mount({ ...mounted, surface: 'terminal' })
+  await first.unmount()
+  const readsAfterFirst = seen.reads
+  const second = await $.ui.mount({ ...mounted, surface: 'terminal' })
+  await second.unmount()
+
+  expect(readsAfterFirst).toBeGreaterThan(0)
+  expect(seen.reads).toBe(readsAfterFirst)
 })
 
 test('files Claude Code names without a diff are listed, and a missing part is said', async ($, on) => {
