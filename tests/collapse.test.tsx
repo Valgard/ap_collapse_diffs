@@ -135,8 +135,9 @@ const gate = () => {
 // or, with `agentId`, an agent's, one row per call, the newest `last` alone
 // when `last` is given. The lines the mod logs are kept in `seen.logs`. Each
 // test starts with empty transcripts: an agent another test left failing or
-// held would fail or hold this test's lookups.
-const engine = (on: On) => {
+// held would fail or hold this test's lookups. With `isCwdFailing`, a read of
+// the cwd throws, so the mod's hook fails.
+const engine = (on: On, options: { isCwdFailing?: boolean } = {}) => {
   MAIN.clear()
   AGENTS.clear()
   const seen: {
@@ -164,7 +165,11 @@ const engine = (on: On) => {
       </Text>
     )
   })
-  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.cwd', () => {
+    if (options.isCwdFailing === true) throw new Error('cannot read the cwd')
+
+    return { value: '/repo' }
+  })
   on('session.messages', async ($, e) => {
     seen.reads += 1
     const { agentId, last } = e
@@ -443,6 +448,254 @@ const bashWith = (
 })
 
 const firstFile = BASH_WITH_DIFF.bashEditDiff.files[0] as DiffFile
+
+// A Bash result whose diff carries `screened` with the given value.
+const screenedBash = (screened: unknown) => ({
+  ...BASH_PLAIN,
+  bashEditDiff: { files: [firstFile], moreFiles: 0, screened },
+})
+
+// One hunk of the given lines, for a fixture whose line text can be sought.
+const hunk = (lines: string[]) => ({
+  oldStart: 1,
+  oldLines: 1,
+  newStart: 1,
+  newLines: 1,
+  lines,
+})
+
+// `screened`: per a host-protocol note in Claude Code's binary, a host shows
+// such a diff's file names alone. The mod draws them, and never the lines:
+// no row opens, and no `Code` is drawn. A value of another shape counts.
+test('a screened Bash diff shows its files and never their lines', async ($, on) => {
+  engine(on)
+
+  for (const screened of [true, 'yes', null, 0]) {
+    const ui = await $.ui.mount({
+      ...result('Bash', screenedBash(screened)),
+      requestId: `toolu_screened_${String(screened)}`,
+      surface: 'terminal',
+    })
+
+    expect([screened, (await ui.find({ key: 'file-0' }))?.text]).toEqual([
+      screened,
+      expect.stringMatching(/^ {2}Updated src\/run\.py \+2 -1$/),
+    ])
+    expect([screened, await ui.find({ type: 'Button' })]).toEqual([
+      screened,
+      undefined,
+    ])
+    expect([screened, await ui.findAll({ type: 'Code' })]).toEqual([
+      screened,
+      [],
+    ])
+    expect(
+      (await ui.find({ type: 'Text', text: /lines are withheld/ }))?.text,
+    ).toMatch(
+      /^ {2}\(the lines are withheld: Claude Code screened this diff\)$/,
+    )
+    expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
+      'engine Bash',
+    )
+    await ui.unmount()
+  }
+})
+
+// The value the Bash diffs seen so far carry, from 2.1.337 on.
+test('a Bash diff marked not screened folds and opens like any other', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result('Bash', screenedBash(false)),
+    surface: 'terminal',
+  })
+  await ui.press({ key: 'file-0' })
+
+  expect((await ui.find({ key: 'file-0' }))?.text).toMatch(/^▾ Updated/)
+  expect(await shownDiffs(ui)).toEqual(['@@ -1,1 +1,2 @@\n-a\n+b\n+c'])
+  expect(await ui.find({ type: 'Text', text: /withheld/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+// Each file keeps its verb, path and counts, and every note stays; no line
+// of the diff shows anywhere, and Claude Code draws the output without it.
+test('a screened diff names each file and every note, and no line', async ($, on) => {
+  const seen = engine(on)
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({
+      ...result('Bash', {
+        ...BASH_PLAIN,
+        bashEditDiff: {
+          files: [
+            {
+              filePath: '/repo/src/run.py',
+              hunks: [hunk(['-OLD_LINE', '+NEW_LINE'])],
+            },
+            {
+              filePath: '/repo/new.txt',
+              created: true,
+              hunks: [hunk(['+ADDED_LINE'])],
+            },
+            {
+              filePath: '/repo/gone\r',
+              deleted: true,
+              hunks: [hunk(['-GONE_LINE'])],
+            },
+          ],
+          moreFiles: 2,
+          changedFiles: ['/repo/src/run.py', '/repo/.env'],
+          unavailable: true,
+          shared: true,
+          screened: true,
+        },
+      }),
+      requestId: `toolu_screened_many_${surface}`,
+      surface,
+    })
+
+    const rows = await Promise.all(
+      ['file-0', 'file-1', 'file-2'].map(
+        async key => (await ui.find({ key }))?.text,
+      ),
+    )
+    expect([surface, rows]).toEqual([
+      surface,
+      [
+        '  Updated src/run.py +1 -1',
+        '  Created new.txt +1',
+        '  Deleted gone␍ -1',
+      ],
+    ])
+    const texts = await ui.findAll({ type: 'Text' })
+    const notes = texts
+      .filter(text => text.props.dimColor === true)
+      .map(text => text.text)
+    expect([surface, notes]).toEqual([
+      surface,
+      [
+        '  .env',
+        '  … 1 more file',
+        '  (part of the diff is unavailable)',
+        '  (another command ran in this repository at the same time; a change made by either may show under either result)',
+        '  (the lines are withheld: Claude Code screened this diff)',
+      ],
+    ])
+    expect([
+      surface,
+      texts.filter(text => text.text.includes('_LINE')),
+    ]).toEqual([surface, []])
+    expect([surface, seen.output]).toEqual([surface, BASH_PLAIN])
+    await ui.unmount()
+  }
+})
+
+// What a screened diff goes to Claude Code as: each file's name and marks,
+// its hunks emptied, and the diff's declared fields, `screened` left out.
+const handedOn = (files: object[], diff: object = {}) => ({
+  files: files.map(file => ({ ...file, hunks: [] })),
+  moreFiles: 0,
+  ...diff,
+})
+const secret = hunk(['+SECRET_LINE'])
+
+// Wherever a screened diff still goes to Claude Code, it goes without its
+// lines, should Claude Code's own drawing not heed `screened`: a git step,
+// which Claude Code draws as a bare list of files with its own warning; a
+// call whose command no transcript holds, or whose read failed; a view that
+// draws results in full (ctrl+o, `--verbose`); a call marked interrupted or
+// skipped; a diff of another shape, whose lines may sit in a field the mod
+// does not know.
+test('a screened diff handed to Claude Code goes without its lines', async ($, on) => {
+  const seen = engine(on)
+
+  const named = [{ filePath: firstFile.filePath }]
+  const shaped = (diff: object) => ({
+    ...BASH_PLAIN,
+    bashEditDiff: { moreFiles: 0, screened: true, ...diff },
+  })
+  const cases: [string, object, Parameters<typeof result>[2], object][] = [
+    ['git step', screenedBash(true), { command: 'git stash' }, handedOn(named)],
+    ['not held', screenedBash(true), {}, handedOn(named)],
+    [
+      'read failed',
+      screenedBash(true),
+      { agent: agent({ isFailing: true }) },
+      handedOn(named),
+    ],
+    ['full view', screenedBash(true), { isExpanded: true }, handedOn(named)],
+    [
+      'interrupted',
+      { ...screenedBash(true), interrupted: true },
+      {},
+      handedOn(named),
+    ],
+    [
+      'skipped',
+      shaped({ files: [firstFile], skipped: true }),
+      {},
+      handedOn(named, { skipped: true }),
+    ],
+    [
+      'hunks null',
+      shaped({ files: [{ filePath: '/repo/a', created: true, hunks: null }] }),
+      {},
+      handedOn([{ filePath: '/repo/a', created: true }]),
+    ],
+    [
+      'lines in a field the mod does not know',
+      shaped({ files: [{ filePath: '/repo/a', patch: [secret] }] }),
+      {},
+      handedOn([{ filePath: '/repo/a' }]),
+    ],
+    ['files an object', shaped({ files: { a: secret } }), {}, handedOn([])],
+    [
+      'a file a bare string',
+      shaped({ files: ['+SECRET_LINE'] }),
+      {},
+      handedOn([]),
+    ],
+  ]
+  for (const [name, output, extra, diff] of cases) {
+    const mounted = result('Bash', output, extra)
+    if (name === 'not held') MAIN.delete(mounted.props.tool_use_id)
+    const ui = await $.ui.mount({ ...mounted, surface: 'terminal' })
+
+    expect([
+      name,
+      (await ui.find({ type: 'Text', text: /engine/ }))?.text,
+    ]).toEqual([name, 'engine Bash with diff'])
+    expect([name, seen.output]).toEqual([
+      name,
+      { ...output, bashEditDiff: diff },
+    ])
+    expect([name, JSON.stringify(seen.output).includes('SECRET')]).toEqual([
+      name,
+      false,
+    ])
+    await ui.unmount()
+  }
+})
+
+// A hook that throws or overruns is handed on by Claude Code itself, with the
+// result as it came, unless the hook's own handler answers first.
+test('a screened diff goes without its lines when the mod fails', async ($, on) => {
+  const seen = engine(on, { isCwdFailing: true })
+
+  const ui = await $.ui.mount({
+    ...result('Bash', screenedBash(true)),
+    surface: 'terminal',
+  })
+
+  expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
+    'engine Bash with diff',
+  )
+  expect(seen.output).toEqual({
+    ...screenedBash(true),
+    bashEditDiff: handedOn([{ filePath: firstFile.filePath }]),
+  })
+  await ui.unmount()
+})
 
 test('an interrupted Bash call is drawn untouched', async ($, on) => {
   engine(on)
@@ -828,7 +1081,7 @@ test('a Bash call with a git step that moves the tree is drawn untouched', async
 // A call the transcript does not hold (left behind a compaction, say) has no
 // command to judge: it is drawn as Claude Code draws it.
 test('a Bash call whose command is unknown is drawn untouched', async ($, on) => {
-  engine(on)
+  const seen = engine(on)
 
   const mounted = result('Bash', BASH_WITH_DIFF)
   MAIN.delete(mounted.props.tool_use_id)
@@ -838,6 +1091,8 @@ test('a Bash call whose command is unknown is drawn untouched', async ($, on) =>
     'engine Bash with diff',
   )
   expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  // A diff not screened goes to Claude Code whole, its lines kept.
+  expect(seen.output).toEqual(BASH_WITH_DIFF)
   await ui.unmount()
 })
 

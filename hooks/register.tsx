@@ -150,6 +150,50 @@ const bashDiffOf = (output: unknown): BashDiff | undefined => {
   return isKnown ? (diff as BashDiff) : undefined
 }
 
+// Whether a Bash diff is marked `screened`, a field first seen in 2.1.337: per
+// a host-protocol note in Claude Code's binary, a host then shows the changed
+// files' names alone, not their lines. The field is not in Claude Code's
+// types, so only an absent one or `false` counts as not screened: a value of
+// another shape cannot be read as "not screened" (decision 14).
+const isScreened = (diff: object) => {
+  const { screened } = diff as { screened?: unknown }
+
+  return screened !== undefined && screened !== false
+}
+
+// A result as it may go to Claude Code: a screened Bash diff loses its lines,
+// so that no path hands Claude Code what a host withholds. Each file keeps
+// only the fields Claude Code's types declare beside its hunks, which are
+// emptied, so lines in a field of another name are dropped too; `screened`
+// is left out, as nothing is left to withhold and Bash's output schema, which
+// a rewrite is checked against, lacks it. Anything else is the result itself.
+const withoutScreenedLines = (output: unknown) => {
+  if (!isRecord(output)) return output
+  const diff = output.bashEditDiff
+  if (!isRecord(diff) || !isScreened(diff)) return output
+  const { screened, files, ...rest } = diff
+  const named = Array.isArray(files)
+    ? files.filter(isRecord).map(file => ({
+        filePath: file.filePath,
+        ...(file.created === true ? { created: true } : {}),
+        ...(file.deleted === true ? { deleted: true } : {}),
+        hunks: [],
+      }))
+    : []
+
+  return { ...output, bashEditDiff: { ...rest, files: named } }
+}
+
+// A render input as it goes to Claude Code, from the hook or from its
+// handler when the hook fails (decision 14).
+const handedOn = <E extends { props: { output: unknown } }>(e: E): E => {
+  const kept = withoutScreenedLines(e.props.output)
+
+  return kept === e.props.output
+    ? e
+    : { ...e, props: { ...e.props, output: kept } }
+}
+
 // The git subcommands after which Claude Code lists the changed files without
 // their diffs and warns they may be the step's, not edits (its list as of
 // 2.1.332).
@@ -396,10 +440,14 @@ const relative = (path: string, cwd: string) =>
 export const register: Register = on => {
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
     const { tool, output, isErrored, isExpanded, tool_use_id } = e.props
+    // Every path that leaves a result to Claude Code goes through here, so a
+    // screened diff goes without its lines whichever path it takes; the
+    // handler below covers a hook that fails.
+    const handOn = () => next(handedOn(e))
     // An error reads as Claude Code writes it. `isExpanded` marks a view that
     // draws results in full (per Claude Code's types: the ctrl+o transcript,
     // `--verbose`).
-    if (isErrored || isExpanded === true) return next(e)
+    if (isErrored || isExpanded === true) return handOn()
 
     const { Box, Button, Code, Text } = $.ui.resolve(e)
     const fold = foldOf(tool, output)
@@ -435,14 +483,16 @@ export const register: Register = on => {
     }
 
     const bashDiff = tool === 'Bash' ? bashDiffOf(output) : undefined
-    if (bashDiff === undefined) return next(e)
+    if (bashDiff === undefined) return handOn()
+    const screened = isScreened(bashDiff)
 
     // A git step that can move the working tree: Claude Code draws such a
     // call as a bare list of files with its own warning, which only it can
     // draw. The command is not among a result's props; a transcript holds it.
-    // A call none holds (left behind a compaction, say) is left alone.
+    // A call none holds (left behind a compaction, say), or one whose read
+    // failed, is left alone.
     const command = await commandOf($, tool_use_id)
-    if (typeof command !== 'string' || movesTree(command)) return next(e)
+    if (typeof command !== 'string' || movesTree(command)) return handOn()
 
     // Claude Code draws a command's diffs only all together, so the mod draws
     // each file's under its own row: a press shows that file's diff alone.
@@ -451,16 +501,31 @@ export const register: Register = on => {
     const cwd = await $.session.cwd()
     const rows = await Promise.all(
       bashDiff.files.map(async (file, index) => {
-        // One member per changed file: `memberOf` keys by `requestId`, so a
-        // stand-in `{ requestId }` names the file's member.
-        const open = memberOf(isOpen, { requestId: `${e.requestId}/${index}` })
-        const isShown = (await read($, open)) === true
         const { added, removed } = countLines(file.hunks)
         const verb = file.created
           ? 'Created'
           : file.deleted
             ? 'Deleted'
             : 'Updated'
+        // A screened diff's row names the file and opens nothing: one `Text`,
+        // so a long path wraps as a pressable row's does. The box carries the
+        // key, as `Text` takes none (its props declare no `key`).
+        if (screened) {
+          return (
+            <Box key={`file-${index}`}>
+              <Text>
+                {' '.repeat(UNDER_TEXT)}
+                {verb} <Text bold>{relative(file.filePath, cwd)}</Text>
+                {added > 0 && <Text color="success"> +{added}</Text>}
+                {removed > 0 && <Text color="error"> -{removed}</Text>}
+              </Text>
+            </Box>
+          )
+        }
+        // One member per changed file: `memberOf` keys by `requestId`, so a
+        // stand-in `{ requestId }` names the file's member.
+        const open = memberOf(isOpen, { requestId: `${e.requestId}/${index}` })
+        const isShown = (await read($, open)) === true
 
         return (
           <Box flexDirection="column">
@@ -509,6 +574,9 @@ export const register: Register = on => {
             `${indent}(another command ran in this repository at the same time; a change made by either may show under either result)`,
           ]
         : []),
+      ...(screened
+        ? [`${indent}(the lines are withheld: Claude Code screened this diff)`]
+        : []),
     ].map(note => <Text dimColor>{note}</Text>)
 
     // The command's own output stays; only the diff part is left out.
@@ -528,5 +596,8 @@ export const register: Register = on => {
         </Box>
       </Box>
     )
-  })
+    // A hook that throws or overruns is otherwise handed on by Claude Code
+    // with the result as it came, a screened diff's lines included. Had the
+    // hook called `next`, this `next` gives back what that call gave.
+  }).catch(($, e, next) => next(handedOn(e)))
 }
