@@ -254,11 +254,10 @@ const commands = new Map<string, string | null>()
 const wanted = new Set<string>()
 let reading: Promise<void> | undefined
 
-// Takes every Bash command from a read of a transcript and, given `agents`,
+// Takes every Bash command from a transcript's messages and, given `agents`,
 // adds the agents its Agent calls name (`agentId`) in the order named.
-// Anything of another shape is passed over, as is a refused read (`{ deny }`).
-const learn = (messages: unknown, agents?: Set<string>) => {
-  if (!Array.isArray(messages)) return
+// Anything of another shape is passed over.
+const learn = (messages: unknown[], agents?: Set<string>) => {
   for (const message of messages) {
     if (!isRecord(message) || !Array.isArray(message.toolUses)) continue
     for (const use of message.toolUses) {
@@ -281,26 +280,89 @@ const learn = (messages: unknown, agents?: Set<string>) => {
 // call they miss; then the agents it names, for a subagent's call. An id
 // wanted meanwhile waits for the next pass, which reads the main transcript
 // again: a call made since would be missed here.
+//
+// A refused read is passed over: per Claude Code's types an agent's refusal
+// lasts (not this session's agent, another process, no transcript saved). A
+// read that fails says nothing of the calls it would hold, so the pass then
+// remembers no miss, and the next draw looks again. Each is logged to the
+// debug log, as is every call not found.
 const lookUp = async ($: EngineInterface) => {
+  const debug = (text: string) =>
+    $.ui.log(`collapse-diffs: ${text}`, { to: 'debug' })
   const batch = [...wanted]
   const isMissing = () => batch.some(id => !commands.has(id))
   const agents = new Set<string>()
-  if (isMissing()) learn(await $.session.messages({ last: 64 }))
-  // The whole transcript names every agent, oldest first, so it alone sets
-  // their order.
-  if (isMissing()) learn(await $.session.messages(), agents)
-  // The newest agent first, as a call just made is most likely its; an
-  // agent's transcript names the agents it spawned, read right after it.
-  const visited = new Set<string>()
-  while (isMissing()) {
-    const agentId = [...agents].findLast(id => !visited.has(id))
-    if (agentId === undefined) break
-    visited.add(agentId)
-    learn(await $.session.messages({ agentId }), agents)
+  // Whether the read came back, refused or not; a refusal (`{ deny }`) holds
+  // nothing to learn.
+  const readInto = async (
+    what: string,
+    request: () => Promise<unknown>,
+    into?: Set<string>,
+  ) => {
+    try {
+      const messages = await request()
+      if (Array.isArray(messages)) {
+        learn(messages, into)
+      } else {
+        const reason =
+          isRecord(messages) && typeof messages.deny === 'string'
+            ? messages.deny
+            : 'no rows'
+        debug(`${what} refused: ${reason}`)
+      }
+
+      return true
+    } catch (error) {
+      debug(`${what} failed: ${String(error)}`)
+
+      return false
+    }
   }
-  for (const id of batch) {
-    if (!commands.has(id)) commands.set(id, null)
-    wanted.delete(id)
+
+  try {
+    let hasFailed = false
+    // The whole transcript covers this read, so its failure does not count.
+    if (isMissing()) {
+      await readInto('recent transcript read', () =>
+        $.session.messages({ last: 64 }),
+      )
+    }
+    // The whole transcript names every agent, oldest first, so it alone sets
+    // their order.
+    if (isMissing()) {
+      const isRead = await readInto(
+        'transcript read',
+        () => $.session.messages(),
+        agents,
+      )
+      hasFailed ||= !isRead
+    }
+    // The newest agent first, as a call just made is most likely its; an
+    // agent's transcript names the agents it spawned, read right after it.
+    const visited = new Set<string>()
+    while (isMissing()) {
+      const agentId = [...agents].findLast(id => !visited.has(id))
+      if (agentId === undefined) break
+      visited.add(agentId)
+      const isRead = await readInto(
+        `${agentId} read`,
+        () => $.session.messages({ agentId }),
+        agents,
+      )
+      hasFailed ||= !isRead
+    }
+
+    const missed = batch.filter(id => !commands.has(id))
+    if (missed.length > 0) {
+      debug(
+        `no command found for ${missed.join(', ')} in the main transcript ` +
+          `and ${counted(visited.size, 'agent transcript')}` +
+          (hasFailed ? '; a read failed, so it is looked up again' : ''),
+      )
+      if (!hasFailed) for (const id of missed) commands.set(id, null)
+    }
+  } finally {
+    for (const id of batch) wanted.delete(id)
   }
 }
 

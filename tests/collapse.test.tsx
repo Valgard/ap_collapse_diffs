@@ -80,10 +80,12 @@ type Use = {
 const MAIN = new Map<string, Use>()
 
 // Each subagent `agent()` made: its own transcript's calls in the order made,
-// whether a read of it is refused, and what its reads wait on (`held`).
+// whether a read of it is refused (`{ deny }`) or fails (throws), and what its
+// reads wait on (`held`).
 type Agent = {
   calls: Map<string, Use>
   isRefused?: boolean
+  isFailing?: boolean
   held?: Promise<void>
 }
 const AGENTS = new Map<string, Agent>()
@@ -100,9 +102,7 @@ const transcriptOf = (agentId: string | undefined) => {
 // A subagent with a fresh id, spawned by the main conversation or by
 // `parent`: the Agent call naming it joins that transcript now.
 let agents = 0
-const agent = (
-  options: { parent?: string; isRefused?: boolean; held?: Promise<void> } = {},
-) => {
+const agent = (options: Omit<Agent, 'calls'> & { parent?: string } = {}) => {
   agents += 1
   const id = `agent_${agents}`
   const { parent, ...rest } = options
@@ -133,12 +133,23 @@ const gate = () => {
 // keeps the last output it was handed in `seen`, so a test can check it whole.
 // It also answers the session's cwd, and its messages: the main conversation's
 // or, with `agentId`, an agent's, one row per call, the newest `last` alone
-// when `last` is given.
+// when `last` is given. The lines the mod logs are kept in `seen.logs`. Each
+// test starts with empty transcripts: an agent another test left failing or
+// held would fail or hold this test's lookups.
 const engine = (on: On) => {
-  const seen: { output?: unknown; reads: number; agentReads: string[] } = {
-    reads: 0,
-    agentReads: [],
-  }
+  MAIN.clear()
+  AGENTS.clear()
+  const seen: {
+    output?: unknown
+    reads: number
+    agentReads: string[]
+    logs: { text: string; to: string }[]
+  } = { reads: 0, agentReads: [], logs: [] }
+  on('ui.log', ($, e) => {
+    seen.logs.push({ text: e.text, to: e.to })
+
+    return { value: undefined }
+  })
   on('ui.render', { component: 'ToolResult' }, ($, e) => {
     const { Text } = $.ui.resolve(e)
     const output = e.props.output
@@ -164,6 +175,9 @@ const engine = (on: On) => {
         return { value: { deny: `no transcript for ${agentId}` } }
       }
       await spawned.held
+      if (spawned.isFailing === true) {
+        throw new Error(`cannot read ${agentId}`)
+      }
     }
 
     const rows = [...transcriptOf(agentId).values()].map(use => ({
@@ -216,6 +230,12 @@ const result = (
         : { isExpanded: extra.isExpanded }),
     },
   } as const
+}
+
+// Calls made since: 64 newer entries push whatever came before them out of a
+// read of the newest 64.
+const pushOutOfRecent = () => {
+  for (let n = 0; n < 64; n += 1) result('Bash', BASH_PLAIN)
 }
 
 test('an Edit result shows one line in place of its diff', async ($, on) => {
@@ -855,12 +875,6 @@ test('a command no transcript holds is not read for again', async ($, on) => {
   expect(seen.reads).toBe(readsAfterFirst)
 })
 
-// Calls made since: 64 newer entries push whatever came before them out of a
-// read of the newest 64.
-const pushOutOfRecent = () => {
-  for (let n = 0; n < 64; n += 1) result('Bash', BASH_PLAIN)
-}
-
 // A subagent's calls are in its own transcript, not the main conversation's;
 // the Agent call that spawned it names it in the main one.
 test('a Bash result from a subagent folds, its command read from that agent', async ($, on) => {
@@ -1105,6 +1119,71 @@ test('calls no transcript holds are each remembered, drawn together', async ($, 
     await ui.unmount()
   }
   expect(seen.reads).toBe(readsBefore)
+})
+
+// A read that fails says nothing of the calls that transcript holds: the
+// row is drawn in full this time, and its call is looked up again next time.
+test('a call behind a read that fails is looked up again', async ($, on) => {
+  const seen = engine(on)
+
+  const failing = agent({ isFailing: true })
+  const mounted = result('Bash', BASH_WITH_DIFF, { agent: failing })
+  for (const requestId of [mounted.requestId, `${mounted.requestId}/again`]) {
+    const ui = await $.ui.mount({ ...mounted, requestId, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
+      'engine Bash with diff',
+    )
+    await ui.unmount()
+  }
+
+  expect(seen.agentReads.filter(id => id === failing)).toHaveLength(2)
+})
+
+// The call the failed read was for is not left waiting, so a later call the
+// main transcript holds costs one read, as without the failure.
+test('a read that fails holds up no later lookup', async ($, on) => {
+  const seen = engine(on)
+
+  const failing = agent({ isFailing: true })
+  const lost = await $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF, { agent: failing }),
+    surface: 'terminal',
+  })
+  await lost.unmount()
+  const readsBefore = seen.reads
+  const ui = await $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF),
+    surface: 'terminal',
+  })
+
+  expect(await ui.find({ key: 'file-0' })).toBeDefined()
+  expect(seen.reads - readsBefore).toBe(1)
+  await ui.unmount()
+})
+
+// Each way a lookup can come back empty-handed leaves a line in the debug
+// log: a refused read with its reason, a failed one, the calls not found.
+test('a refused or failed read and a call not found are logged to debug', async ($, on) => {
+  const seen = engine(on)
+
+  const refused = agent({ isRefused: true })
+  const failing = agent({ isFailing: true })
+  const mounted = result('Bash', BASH_WITH_DIFF, { agent: failing })
+  const ui = await $.ui.mount({ ...mounted, surface: 'terminal' })
+  await ui.unmount()
+
+  const debug = seen.logs
+    .filter(line => line.to === 'debug')
+    .map(line => line.text)
+    .join('\n')
+  for (const words of [
+    `${refused} read refused: no transcript for ${refused}`,
+    `${failing} read failed`,
+    `no command found for ${mounted.props.tool_use_id}`,
+  ]) {
+    expect(debug).toContain(words)
+  }
+  expect(seen.logs.filter(line => line.to !== 'debug')).toEqual([])
 })
 
 test('files Claude Code names without a diff are listed, and a missing part is said', async ($, on) => {
