@@ -8,7 +8,8 @@ The mod is one hook module, `hooks/register.tsx`, listed in
 like this:
 
 1. An errored result, or one with `isExpanded === true`, goes to `next(e)`:
-   Claude Code draws it as usual.
+   Claude Code draws it as usual. Wherever a result goes to `next(e)`, a
+   screened Bash diff goes without its lines (decision 14).
 2. `Edit` / `Write`: unless the result was held for review (`staged`), the mod
    builds a fold from a valid `structuredPatch` with added or removed lines,
    or from a new file's content. It draws one row, such as
@@ -38,14 +39,16 @@ like this:
    `▸ Updated src/run.py +17 -5` (`Created` / `Deleted` / `Updated`, the path
    bold and relative to `$.session.cwd()` when under it, `+N` in the theme
    colour `success` and `-M` in `error`, each only when above 0), the open
-   diffs, and the notes below them. Only then does it call `next()` with the
+   diffs, and the notes below them. A screened diff's rows are the same
+   without `▸` and open nothing. Only then does it call `next()` with the
    result minus `bashEditDiff`, so Claude Code draws stdout and the rest as
    usual, and the mod's rows follow.
 6. The notes: up to three changed files Claude Code names without a diff
    (`changedFiles` not among `files`), `… N more files` for the others,
    `(part of the diff is unavailable)` when `unavailable` is set, and Claude
    Code's own note when `shared` is set: another command ran in the repository
-   at the same time.
+   at the same time; for a screened diff,
+   `(the lines are withheld: Claude Code screened this diff)`.
 7. Every text the mod hands to `Code` or `Text` from a diff, a path or a new
    file passes through `visible`, which draws any control character but tab
    and newline as its Unicode control picture (`␛`, `␍`), a C1 control as
@@ -82,7 +85,8 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
 
 - Every case the mod does not recognise goes to `next(e)` and is drawn as
   without the mod: another tool, an `output` that is not an object, a
-  `bashEditDiff` of another shape, a Bash call whose command is unknown.
+  `bashEditDiff` of another shape, a Bash call whose command is unknown. A
+  screened diff among them goes without its lines (decision 14).
 - **Why the whole shape is checked first:** once the mod has called `next`
   with the result minus `bashEditDiff`, a failure in its own rows would leave
   the output drawn with no diff at all, and Claude Code keeps that last `next`
@@ -118,8 +122,9 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   Singular and plural follow the count, and only the parts that occur are
   named. The notes on an unavailable part and on a concurrent command are
   Claude Code's words too.
-- **The exception:** `… N more files` is the mod's own; Claude Code's line
-  reads `… +N files changed`.
+- **The exceptions:** `… N more files` is the mod's own; Claude Code's line
+  reads `… +N files changed`. So is
+  `(the lines are withheld: Claude Code screened this diff)` (decision 14).
 - **Rejected:** a first sketch in its own style, `✎ src/foo.ts +12 −3` with a
   `[ show diff ]` button.
 
@@ -145,6 +150,7 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   safeguard.
 - **A patch with no hunks or no added or removed lines:** there is no change
   to sum up.
+- A screened Bash diff is not left to Claude Code as it is; see decision 14.
 - **Rejected:** folding them like any other result, which an earlier version
   did.
 
@@ -227,6 +233,39 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   many transcripts, and a lasting refusal would make every redraw read them
   all again.
 
+### 14. A screened Bash diff: its files, never its lines
+
+- **What:** Bash diffs carry a `screened` field (first seen in 2.1.337;
+  2.1.333 diffs lack it). Per a host-protocol note in Claude Code's 2.1.351
+  binary, a host shows only the changed files' names, not their lines, where
+  it is not `false`. The mod draws such a diff's rows without `▸`, opens none
+  of them, draws no `Code`, and adds a note that the lines are withheld. The
+  `+N -M` counts stay: they say how much changed, not what.
+- **Why the mod draws it:** whether Claude Code's own drawing in the terminal
+  heeds the flag is unknown (see open questions). Handed to Claude Code as it
+  is, the diff would show all its lines at once should it not heed the flag;
+  the mod's usual fold would show them on a press. Drawing the names alone
+  withholds the lines either way.
+- **Handed on without its lines:** where a screened diff still goes to
+  Claude Code — a git step that moves the tree, a call whose command the mod
+  cannot find or whose read failed, a view that draws results in full, an
+  interrupted or skipped call, a diff of another shape — it goes as a copy:
+  each file with its name and its `created` / `deleted` marks, its hunks
+  emptied, and nothing else, so lines in a field of another name stay out
+  too; the diff without `screened`, as nothing is left to withhold and
+  Bash's output schema, which a rewrite is checked against, lacks it. One
+  function prepares every `next(e)` of the hook, and the hook's `.catch`
+  hands on the same copy when the hook throws or overruns, which Claude Code
+  would otherwise do with the result as it came.
+- **Any value but `false`:** the field is not in Claude Code's types, only
+  named in the comment on `bashEditDiff`, for "the copy sent to clients". A
+  value of another shape cannot be read as "not screened", so it counts as
+  screened: an exception to decision 3, as failing open here would show
+  lines a host withholds.
+- **Rejected:** handing a screened diff to Claude Code as it is, as a skipped
+  one is; folding it as any other, whose rows open onto the lines; counting
+  only `screened === true`.
+
 ## Non-goals
 
 - Diffs a command prints itself, such as `git diff` output in stdout.
@@ -236,15 +275,17 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
 ## Known limits
 
 - `bashEditDiff` is `@internal` in Claude Code's types. A rename or a new
-  shape shows Bash diffs in full again; a rename also makes
-  `npm run typecheck` fail, which is the signal to follow it.
+  shape shows Bash diffs in full again (a screened one of a new shape
+  without its lines); a rename also makes `npm run typecheck` fail, which is
+  the signal to follow it.
 - `TREE_MOVING` copies Claude Code's list of git subcommands as of 2.1.332,
   and `movesTree` reads a command more simply than Claude Code's shell parser:
   it does not look inside `$(…)`, here-documents or `bash -c '…'`. A miss
   folds such a step without Claude Code's warning; a false hit only leaves a
   result unfolded.
 - Some Bash calls have no command the mod can read, so their diff is drawn
-  in full: one outside the newest 4096 entries of its transcript or left
+  in full (a screened one without its lines, decision 14): one outside the
+  newest 4096 entries of its transcript or left
   behind a compaction; one by an agent whose own Agent call is; one by an
   agent no Agent call names (per Claude Code's types, a fork that no tool
   call starts); and one by an agent whose transcript the session cannot read
@@ -258,7 +299,8 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   it.
 - The commands are cached until the mod's code reloads; a reload reads the
   transcripts again.
-- A row whose lookup had a failed read is drawn in full, and stays so until
+- A row whose lookup had a failed read is drawn in full (a screened one
+  without its lines), and stays so until
   Claude Code draws it again: per Claude Code's types it keeps a
   `ui.render` answer, and the mod does not ask for a redraw, which would
   repeat a failure that lasts on every row.
@@ -287,6 +329,23 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
 - A path is made relative only when it starts with the working directory
   followed by `/`.
 - The test kit never paints a surface; how the rows look is checked live only.
+- Of the host-protocol note's three conditions for withholding a diff's
+  lines, the mod can see at most `screened` (whether a `ToolResult` carries
+  it is open). The other two, `rewritten_by_plugin` and
+  `screened_by_plugin`, sit in `tool_result_meta`, which a `ToolResult` does
+  not carry; a diff withheld for either of them alone folds and opens as any
+  other.
+- `screened` is not in Claude Code's types, so a change to it fails no
+  check. Renamed or dropped, a screened diff folds and opens as any other.
+  Reshaped, any value but `false` counts as screened, so every diff then
+  draws without its lines, under a note that says Claude Code screened it.
+- What Claude Code draws for a screened diff handed on as a copy is
+  unchecked: it may list the files, or draw no diff at all; should the copy
+  not fit Bash's output schema after all, per Claude Code's types nothing.
+  The test kit checks no rewrite against a schema.
+- A tree of the mod's own that the surface refuses is drawn as Claude Code
+  draws the result, outside the mod's reach. A screened diff's rows hold
+  names passed through `visible` and counts alone, so this is unlikely.
 
 ## Open questions (unverified)
 
@@ -308,3 +367,13 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   inline, without a `ToolResult`. Whether an `Edit` or a file-changing Bash
   call ever lands in a group is open.
 - Whether Windows paths reach the mod with `\` separators.
+- Whether Claude Code's own drawing in the terminal heeds `screened`, and
+  whether a `ToolResult`'s `output` carries the field at all. The
+  transcripts' stored result does; Claude Code's types name it only for "the
+  copy sent to clients", while a `ToolResult`'s `output` is the record
+  `tool.call` resolved, so the mod may never see it. No Bash diff in the
+  transcripts seen so far had it set to anything but `false`.
+- Whether the terminal draws the diff of a failed Bash command. Claude
+  Code's binary names one, carrying `screened` too, on a message of its own;
+  it is not in a `ToolResult`'s `output`, so the mod can neither fold nor
+  withhold it.

@@ -39,6 +39,13 @@ block of your user settings.
   no diff for, a dim `… N more files` for the others, when part of the diff is
   unavailable, and when another command ran in the repository at the same
   time.
+- A Bash diff whose `screened` field is set shows its files and never their
+  lines: no row opens, and a dim line says the lines are withheld. Where such
+  a diff still goes to Claude Code (below), it goes without its lines. A
+  host-protocol note in Claude Code's binary says an app that drives Claude
+  Code shows such a diff's file names alone. Whether Claude Code's terminal
+  does, and whether the field reaches the mod at all, is not yet confirmed
+  (see [open questions](docs/architecture.md#open-questions-unverified)).
 - Control characters in a shown diff or a file name, such as the escape of a
   colour code, are drawn as visible symbols (`␛`); Windows line ends in a
   file's lines are dropped.
@@ -77,8 +84,9 @@ behind a Bash result, which the result does not carry, is read from the
 session's transcript, or for a subagent's call from that agent's.
 
 `bashEditDiff` is marked internal in Claude Code's types. Should a release
-rename it or change its shape, Bash diffs are shown in full again, and a rename
-also makes `npm run typecheck` fail until the mod follows it. Decisions, known
+rename it or change its shape, Bash diffs are shown in full again (a screened
+one of a new shape without its lines), and a rename also makes
+`npm run typecheck` fail until the mod follows it. Decisions, known
 limits and open questions: [docs/architecture.md](docs/architecture.md).
 
 ## Development
