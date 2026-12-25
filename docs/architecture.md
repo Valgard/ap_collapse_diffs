@@ -20,12 +20,18 @@ like this:
    shape it knows (files, paths, hunks, lines, counts) and the result is
    neither marked interrupted nor `skipped`; otherwise the result goes to
    `next(e)`.
-4. It then looks up the call's command in the session's transcript
-   (`$.session.messages()`). Rows drawn at the same time share one read: the
-   newest 64 entries first, the whole transcript only for a call they miss.
-   Commands are cached by `tool_use_id`, and a call the transcript does not
-   hold is remembered as such. A command it cannot find, or one with a git
-   step that can move the working tree, sends the result to `next(e)` as well.
+4. It then looks up the call's command in the session's transcripts. Rows
+   drawn at the same time share one lookup, a pass at a time (`lookUp`): the
+   newest 64 entries of the main transcript (`$.session.messages()`), the
+   whole of it for a call they miss, then, for a call still missing, the
+   transcripts of the agents its Agent calls name (`agentId`,
+   `$.session.messages({ agentId })`): the newest agent first, and the agents
+   a subagent spawned right after it, through its transcript, until no call
+   is missing. A pass serves the rows waiting as it starts; a row drawn
+   meanwhile waits for the next pass, which reads the main transcript again.
+   Commands are cached by `tool_use_id`, and a call no transcript holds is
+   remembered as such. A command it cannot find, or one with a git step that
+   can move the working tree, sends the result to `next(e)` as well.
 5. For the rest, the mod first builds everything it draws: one row per file,
    `▸ Updated src/run.py +17 -5` (`Created` / `Deleted` / `Updated`, the path
    bold and relative to `$.session.cwd()` when under it, `+N` in the theme
@@ -126,7 +132,7 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   is held by the host for the session and, per Claude Code's types, survives a
   hot reload. `$.store` would persist across sessions, and a new session
   should start collapsed. (The command cache is a module variable on purpose:
-  after a reload the transcript is simply read again.)
+  after a reload the transcripts are simply read again.)
 
 ### 10. Leave to Claude Code what folding would hide
 
@@ -140,17 +146,32 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
 - **Rejected:** folding them like any other result, which an earlier version
   did.
 
-### 11. Read a Bash call's command from the transcript
+### 11. Read a Bash call's command from the transcripts
 
 - **Why:** Claude Code shows a git step that can move the working tree
   (`checkout`, `switch`, `stash`, `pull`, `merge`, `rebase`, `reset`,
   `restore`, `clean`, `cherry-pick`, `revert`) as a bare list of files with a
   warning that the changes may be the step's, not edits. It decides that from
   the command, which a `ToolResult` does not carry, so the mod cannot draw the
-  warning itself and leaves such a result to Claude Code. The transcript
-  (`$.session.messages()`) holds every call's input by `tool_use_id` (per
-  Claude Code's types also in a resumed session, not checked live), and a
-  call it does not hold is left alone.
+  warning itself and leaves such a result to Claude Code. The main transcript
+  (`$.session.messages()`) holds each of the main conversation's calls by
+  `tool_use_id` (per Claude Code's types also in a resumed session, not
+  checked live), and a call no transcript holds is left alone.
+- **A subagent's calls** are in its own transcript, which the main one does
+  not hold: each Agent call there names its agent (`toolUses[].agentId`, per
+  Claude Code's types known while the session tracks the run and, from the
+  stored record, once the call is answered), and
+  `$.session.messages({ agentId })` reads it. A `ToolResult` does not say
+  which agent's transcript is in view, so the mod reads agents newest first,
+  as a call just made is most likely the newest agent's, and stops once no
+  call is missing. The whole main transcript sets that order: the newest 64
+  entries, read first, would put the agents they name ahead of every older
+  one. A subagent's own Agent calls name the agents it spawned, which are
+  read right after it; a refused read (`{ deny }`) is passed over.
+- **A pass at a time:** a pass serves the rows waiting as it starts, and a
+  row drawn while it runs waits for the next. A call made after a pass read
+  its transcript would otherwise be missed by that pass and remembered as
+  found nowhere.
 - **How:** `simpleCommands` splits the command into simple commands at `;`,
   `&`, `|`, parentheses and newlines outside quotes, removes the quotes, and
   joins lines a backslash continues. `movesTree` skips each one's openers
@@ -167,7 +188,11 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   - recording the command from `PostToolUse` in `$.state`, which an earlier
     version did: after a resume, a mid-session enable or a refused write there
     was no record, and the mod folded such a step without the warning;
-  - `gitOperation`, which reports merges and rebases only.
+  - `gitOperation`, which reports merges and rebases only;
+  - finding agents through `$.agent.list()`, which per Claude Code's types
+    drops a finished subagent some time after it ends;
+  - folding a Bash call whose command no transcript holds, which would fold a
+    subagent's git step without Claude Code's warning.
 
 ### 12. Control characters drawn as symbols
 
@@ -195,11 +220,21 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   it does not look inside `$(…)`, here-documents or `bash -c '…'`. A miss
   folds such a step without Claude Code's warning; a false hit only leaves a
   result unfolded.
-- A Bash call outside the newest 4096 transcript entries, left behind a
-  compaction, or made by a subagent (whose calls the main transcript does not
-  hold) has no command the mod can read: its diff is drawn in full.
+- Some Bash calls have no command the mod can read, so their diff is drawn
+  in full: one outside the newest 4096 entries of its transcript or left
+  behind a compaction; one by an agent whose own Agent call is; one by an
+  agent no Agent call names (per Claude Code's types, a fork that no tool
+  call starts); and one by an agent whose transcript the session cannot read
+  (per Claude Code's types, a workflow run's, or a finished one with none
+  saved).
+- A subagent's call the cache does not hold costs a read of the main
+  transcript, the newest 64 entries and then the whole, and of each agent from
+  the newest down to the one that made it: in a session with many agents,
+  many reads. Rows drawn together share them; a later call, such as a running
+  subagent's next one, costs them again. Each read caches every command in
+  it.
 - The commands are cached until the mod's code reloads; a reload reads the
-  transcript again.
+  transcripts again.
 - Removing `bashEditDiff` also removes what Claude Code draws only beside the
   diffs, such as its one-time note that the file list is a convenience view.
   For a command with no output of its own, Claude Code may then draw
@@ -228,6 +263,11 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   only), VS Code and mobile surfaces.
 - What a resumed session shows, and whether its transcript holds every
   earlier Bash call's input.
+- Whether a subagent's transcript holds each Bash call's input and names the
+  agents it spawned, and whether a resumed session's Agent calls still name
+  their agents and their transcripts can still be read, as the types say.
+  That a subagent's results reach the mod as `ToolResult` in its
+  transcript's view was seen live: its `Edit` and `Write` results fold.
 - Whether real staged results look like the test fixtures, and whether real
   interrupted results carry no file list, as a static read of 2.1.332
   suggests.

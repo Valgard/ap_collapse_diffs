@@ -70,13 +70,29 @@ and the linter do not:
 - `engine(on)` registers a stand-in beneath the mod: a `ToolResult` renderer
   that draws `engine <tool>`, plus ` with diff` while `bashEditDiff` still
   reaches it, a `session.cwd` hook that answers `{ value: '/repo' }`, and a
-  `session.messages` hook that answers with the Bash calls in `COMMANDS`. A
-  test sees from it whether the mod called `next`; the `seen` it returns holds
-  the last output handed over (`seen.output`, to check whole) and how often
-  the transcript was read (`seen.reads`).
+  `session.messages` hook. That hook answers with one row per call, in the
+  order made, and with the newest `last` alone when `last` is given: without
+  `agentId` the main transcript (`MAIN`), with it that agent's, or
+  `{ deny }` for an agent made with `isRefused` or never made. A test sees
+  from it whether the mod called `next`; the `seen` it returns holds the last
+  output handed over (`seen.output`, to check whole), how often a transcript
+  was read (`seen.reads`) and which agents' were read, in order
+  (`seen.agentReads`).
 - `result(tool, output, extra)` builds a mount with a fresh call id each time
-  and, for Bash, records the call's command (`extra.command`, by default
-  `npm run format`) in `COMMANDS`, so the mod finds it in the transcript.
+  and, for Bash, records the call (`extra.command`, by default
+  `npm run format`) in `MAIN`, so the mod finds it in the transcript; with
+  `extra.agent`, in that agent's transcript instead (an unknown agent
+  throws).
+- `agent({ parent, isRefused, held })` makes a subagent with a fresh id and
+  records the Agent call naming it in the main transcript, or in `parent`'s.
+  Its reads wait on `held`, a promise from `gate()` the test opens, so a test
+  can draw a row while a lookup is under way: mount without awaiting, then
+  `await mock.clock(on).settle()` before the next step.
+  `pushOutOfRecent()` records 64 main calls, which push what came before
+  them out of a `last: 64` read.
+- `MAIN` and the agents outlive a test, so each test makes its own agents and
+  calls and asserts on those alone. The mod's own state (its command cache,
+  the waiting ids) starts fresh in every test.
 - A hook answering a call on `$` returns `{ value }`; one for an event returns
   the event's own result.
 - An errored result's `output` is a string.
@@ -107,11 +123,15 @@ and the linter do not:
    `unavailable`, `skipped`) and `interrupted`, and `Edit`'s and `Write`'s
    `structuredPatch`, `staged`, `type` and `content`. In
    `claude-code/index.d.ts`, check `ToolResult` (`isErrored`, `isExpanded`,
-   `tool_use_id`), `CodeProps`, `memberOf`, and `SessionMessage` /
-   `ToolUseSummary` (`toolUses`, `tool_use_id`, `input`). The folder's own `.gitignore` ignores every
-   file in it, so search it with a tool that does not honour `.gitignore`
-   (`command grep`, `rg --no-ignore`); otherwise a search finds nothing and
-   reads as "removed".
+   `tool_use_id`), `CodeProps`, `memberOf`, `SessionMessage` /
+   `ToolUseSummary` (`toolUses`, `tool_use_id`, `input`, `agentId`), and
+   `$.session.messages` (`last`, `agentId`, the `{ deny }` result
+   `SessionMessagesDeny` and when it comes). A renamed `agentId` would leave
+   every subagent's Bash diff in full again with no test failing, as the
+   stand-in spells the field itself. The folder's own `.gitignore` ignores
+   every file in it, so search it with a tool that does not honour
+   `.gitignore` (`command grep`, `rg --no-ignore`); otherwise a search finds
+   nothing and reads as "removed".
 3. Run every check: format, typecheck, lint, knip, validate, test.
 4. Check one file-changing Bash call live, and one with a git step such as
    `git stash`: what Claude Code's notes mean, and which git steps it warns

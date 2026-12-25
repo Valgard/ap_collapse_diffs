@@ -51,7 +51,8 @@ block of your user settings.
   - a Bash call marked interrupted, and one whose git step can move the working
     tree (`git checkout`, `stash`, `reset` and the like), which Claude Code
     shows as a bare list of files with its own warning; also a Bash call whose
-    command the transcript no longer holds, so the mod cannot tell;
+    command no transcript the mod can read holds (left behind a compaction,
+    say), so the mod cannot tell;
   - an `Edit` or `Write` held for review and not written (`staged`), and a
     patch with no hunks or without added or removed lines;
   - a Bash call that changed no file, a result whose shape the mod does not
@@ -70,7 +71,7 @@ the command's output is drawn as usual, and adds one line per changed file. A
 shown diff is drawn by the mod with a `Code` element in diff format; whether it
 is shown is a `$.state` value per result, and per file under Bash. The command
 behind a Bash result, which the result does not carry, is read from the
-session's transcript.
+session's transcript, or for a subagent's call from that agent's.
 
 `bashEditDiff` is marked internal in Claude Code's types. Should a release
 rename it or change its shape, Bash diffs are shown in full again, and a rename
