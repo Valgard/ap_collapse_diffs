@@ -61,6 +61,9 @@ block of your user settings.
   stdout) and diffs in permission dialogs.
 - What is shown stays shown for the rest of the session; a new session starts
   with everything collapsed (a resumed session: see the open questions).
+- When a Bash diff stays drawn in full because the mod could not read its
+  command, Claude Code's debug log says why, in lines that start
+  `collapse-diffs:`: a transcript read refused or failed, or a call not found.
 
 ## How it works
 

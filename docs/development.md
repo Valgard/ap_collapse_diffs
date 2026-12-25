@@ -73,26 +73,30 @@ and the linter do not:
   `session.messages` hook. That hook answers with one row per call, in the
   order made, and with the newest `last` alone when `last` is given: without
   `agentId` the main transcript (`MAIN`), with it that agent's, or
-  `{ deny }` for an agent made with `isRefused` or never made. A test sees
-  from it whether the mod called `next`; the `seen` it returns holds the last
-  output handed over (`seen.output`, to check whole), how often a transcript
-  was read (`seen.reads`) and which agents' were read, in order
-  (`seen.agentReads`).
+  `{ deny }` for an agent made with `isRefused` or never made; an agent made
+  with `isFailing` throws, which the kit reports as the stand-in's hook
+  skipped and which reaches the mod as a rejected read. A `ui.log` hook keeps
+  the lines the mod logs. A test sees from it whether the mod called `next`;
+  the `seen` it returns holds the last output handed over (`seen.output`, to
+  check whole), how often a transcript was read (`seen.reads`), which agents'
+  were read, in order (`seen.agentReads`), and the logged lines with their
+  sink (`seen.logs`).
 - `result(tool, output, extra)` builds a mount with a fresh call id each time
   and, for Bash, records the call (`extra.command`, by default
   `npm run format`) in `MAIN`, so the mod finds it in the transcript; with
   `extra.agent`, in that agent's transcript instead (an unknown agent
   throws).
-- `agent({ parent, isRefused, held })` makes a subagent with a fresh id and
-  records the Agent call naming it in the main transcript, or in `parent`'s.
-  Its reads wait on `held`, a promise from `gate()` the test opens, so a test
-  can draw a row while a lookup is under way: mount without awaiting, then
-  `await mock.clock(on).settle()` before the next step.
-  `pushOutOfRecent()` records 64 main calls, which push what came before
-  them out of a `last: 64` read.
-- `MAIN` and the agents outlive a test, so each test makes its own agents and
-  calls and asserts on those alone. The mod's own state (its command cache,
-  the waiting ids) starts fresh in every test.
+- `agent({ parent, isRefused, isFailing, held })` makes a subagent with a
+  fresh id and records the Agent call naming it in the main transcript, or
+  in `parent`'s. Unless refused, its reads wait on `held`, a promise from
+  `gate()` the test opens, so a test can draw a row while a lookup is under
+  way: mount without awaiting, then `await mock.clock(on).settle()` before
+  the next step. `pushOutOfRecent()` records 64 main calls, which push what
+  came before them out of a `last: 64` read.
+- `engine(on)` empties `MAIN` and the agents, so each test sees only its own:
+  an agent another test left failing, or held behind a gate it never opened,
+  would otherwise fail or hang this test's lookups. The mod's own state (its
+  command cache, the waiting ids) starts fresh in every test too.
 - A hook answering a call on `$` returns `{ value }`; one for an event returns
   the event's own result.
 - An errored result's `output` is a string.
@@ -112,7 +116,11 @@ and the linter do not:
   what the stand-in receives, and delete it afterwards.
 - **Live check.** The test kit never paints a surface. A rendering change
   needs a look in a real session with the mod loaded: one `Edit` and one Bash
-  call that changes a file.
+  call that changes a file, and for the lookup one such Bash call made by a
+  subagent, seen in that agent's transcript.
+- **Diagnosis.** When a Bash diff stays drawn in full in real use, start from
+  the `collapse-diffs:` lines in Claude Code's debug log: they name each
+  refused or failed read and each call not found.
 
 ## After a Claude Code release
 
@@ -126,7 +134,8 @@ and the linter do not:
    `tool_use_id`), `CodeProps`, `memberOf`, `SessionMessage` /
    `ToolUseSummary` (`toolUses`, `tool_use_id`, `input`, `agentId`), and
    `$.session.messages` (`last`, `agentId`, the `{ deny }` result
-   `SessionMessagesDeny` and when it comes). A renamed `agentId` would leave
+   `SessionMessagesDeny` and when it comes: decision 13 rests on an agent's
+   refusal lasting), and `$.ui.log` (`to: 'debug'`). A renamed `agentId` would leave
    every subagent's Bash diff in full again with no test failing, as the
    stand-in spells the field itself. The folder's own `.gitignore` ignores
    every file in it, so search it with a tool that does not honour

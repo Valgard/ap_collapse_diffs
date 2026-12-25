@@ -29,9 +29,11 @@ like this:
    a subagent spawned right after it, through its transcript, until no call
    is missing. A pass serves the rows waiting as it starts; a row drawn
    meanwhile waits for the next pass, which reads the main transcript again.
-   Commands are cached by `tool_use_id`, and a call no transcript holds is
-   remembered as such. A command it cannot find, or one with a git step that
-   can move the working tree, sends the result to `next(e)` as well.
+   Commands are cached by `tool_use_id`. A call no transcript holds is
+   remembered as such, unless a read in that pass failed: then the next draw
+   looks again. A refused read, a failed one and a call not found each leave
+   a line in the debug log. A command it cannot find, or one with a git step
+   that can move the working tree, sends the result to `next(e)` as well.
 5. For the rest, the mod first builds everything it draws: one row per file,
    `▸ Updated src/run.py +17 -5` (`Created` / `Deleted` / `Updated`, the path
    bold and relative to `$.session.cwd()` when under it, `+N` in the theme
@@ -204,6 +206,27 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   says. Only a carriage return that ends a line of a file is dropped, as a
   Windows line end.
 
+### 13. A refused read lasts, a failed one does not; each is logged
+
+- **Refused** (`{ deny }`): passed over, and a call then found nowhere is
+  remembered as such. Per Claude Code's types an agent's refusal lasts: not
+  one of this session's agents, one in another process, a finished one with
+  no transcript saved. Looking again on every redraw would read every
+  transcript each time for nothing.
+- **Failed** (the read throws: a time limit, an abort, an engine error): it
+  says nothing of the calls that transcript holds, so the pass remembers no
+  miss and the next draw looks again. The other transcripts are still read,
+  and the calls the pass was for stop waiting either way, so a failure holds
+  up no later lookup.
+- **Logged:** each refusal with its reason, each failure, and each pass that
+  ends with calls not found go to the debug log
+  (`$.ui.log(…, { to: 'debug' })`, lines that start `collapse-diffs:`). Every
+  way a lookup gives up ends the same on screen, a diff drawn in full; the
+  log tells them apart.
+- **Rejected:** remembering no miss after a refusal as well; a lookup reads
+  many transcripts, and a lasting refusal would make every redraw read them
+  all again.
+
 ## Non-goals
 
 - Diffs a command prints itself, such as `git diff` output in stdout.
@@ -235,6 +258,16 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   it.
 - The commands are cached until the mod's code reloads; a reload reads the
   transcripts again.
+- A row whose lookup had a failed read is drawn in full, and stays so until
+  Claude Code draws it again: per Claude Code's types it keeps a
+  `ui.render` answer, and the mod does not ask for a redraw, which would
+  repeat a failure that lasts on every row.
+- A pass runs on the `$` of a row waiting for it, whose `$` calls a
+  `ui.render` hook may hold for 30 seconds in all (per Claude Code's types).
+  A row waits only for the pass that serves it, but meanwhile spends its own
+  hook budget when that pass runs on another row's `$`, as no `$` call of its
+  own is in flight. A long pass, in a session with many agents, can therefore
+  time rows out; they are drawn in full.
 - Removing `bashEditDiff` also removes what Claude Code draws only beside the
   diffs, such as its one-time note that the file list is a convenience view.
   For a command with no output of its own, Claude Code may then draw
