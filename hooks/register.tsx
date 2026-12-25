@@ -1,5 +1,5 @@
 import { memberOf, read, update } from 'claude-code'
-import type { BuiltinToolResults, Register } from 'claude-code'
+import type { BuiltinToolResults, EngineInterface, Register } from 'claude-code'
 
 // Whether a diff is shown: one member per Edit or Write result (its
 // tool_use_id) and per changed file under a Bash result (`<tool_use_id>/<n>`).
@@ -246,23 +246,25 @@ const movesTree = (command: string) =>
     return TREE_MOVING.has(word(at))
   })
 
-// Bash commands by tool_use_id, as the transcript holds them; `null` for a
-// call it does not hold, so that is not read for again on every redraw. A
-// module variable: after a reload the transcript is simply read again.
+// Bash commands by tool_use_id, as a transcript holds them; `null` for a call
+// none holds, so that is not read for again on every redraw. A module
+// variable: after a reload the transcripts are simply read again.
 const commands = new Map<string, string | null>()
-// The ids rows are waiting for, and the one read that serves them all.
+// The ids rows are waiting for, and the lookup that serves them all.
 const wanted = new Set<string>()
 let reading: Promise<void> | undefined
 
-// Takes every Bash command from a read of the transcript; anything of another
-// shape is passed over.
-const learn = (messages: unknown) => {
+// Takes every Bash command from a read of a transcript and, given `agents`,
+// adds the agents its Agent calls name (`agentId`) in the order named.
+// Anything of another shape is passed over, as is a refused read (`{ deny }`).
+const learn = (messages: unknown, agents?: Set<string>) => {
   if (!Array.isArray(messages)) return
   for (const message of messages) {
     if (!isRecord(message) || !Array.isArray(message.toolUses)) continue
     for (const use of message.toolUses) {
+      if (!isRecord(use)) continue
+      if (typeof use.agentId === 'string') agents?.add(use.agentId)
       if (
-        isRecord(use) &&
         use.tool === 'Bash' &&
         typeof use.tool_use_id === 'string' &&
         isRecord(use.input) &&
@@ -272,6 +274,50 @@ const learn = (messages: unknown) => {
       }
     }
   }
+}
+
+// One pass for the ids wanted as it starts: the newest 64 entries of the
+// main transcript, which hold a call just made there; the whole of it for a
+// call they miss; then the agents it names, for a subagent's call. An id
+// wanted meanwhile waits for the next pass, which reads the main transcript
+// again: a call made since would be missed here.
+const lookUp = async ($: EngineInterface) => {
+  const batch = [...wanted]
+  const isMissing = () => batch.some(id => !commands.has(id))
+  const agents = new Set<string>()
+  if (isMissing()) learn(await $.session.messages({ last: 64 }))
+  // The whole transcript names every agent, oldest first, so it alone sets
+  // their order.
+  if (isMissing()) learn(await $.session.messages(), agents)
+  // The newest agent first, as a call just made is most likely its; an
+  // agent's transcript names the agents it spawned, read right after it.
+  const visited = new Set<string>()
+  while (isMissing()) {
+    const agentId = [...agents].findLast(id => !visited.has(id))
+    if (agentId === undefined) break
+    visited.add(agentId)
+    learn(await $.session.messages({ agentId }), agents)
+  }
+  for (const id of batch) {
+    if (!commands.has(id)) commands.set(id, null)
+    wanted.delete(id)
+  }
+}
+
+// A Bash call's command: `null` where no transcript holds it, undefined where
+// a read failed and the next draw looks again. Rows drawn meanwhile share the
+// lookup, a pass at a time, and each waits for the pass that serves it alone,
+// not for the passes after it. A pass runs on the `$` of a row waiting for it.
+const commandOf = async ($: EngineInterface, id: string) => {
+  if (!commands.has(id)) wanted.add(id)
+  while (wanted.has(id)) {
+    reading ??= lookUp($).finally(() => {
+      reading = undefined
+    })
+    await reading
+  }
+
+  return commands.get(id)
 }
 
 // Claude Code draws a result's rows behind `⎿`, two cells in from the tool
@@ -331,25 +377,9 @@ export const register: Register = on => {
 
     // A git step that can move the working tree: Claude Code draws such a
     // call as a bare list of files with its own warning, which only it can
-    // draw. The command is not among a result's props; the transcript holds
-    // it. A call it does not hold (left behind a compaction) is left alone.
-    // Rows drawn meanwhile share one read: the newest rows first, which hold
-    // a call just made, the whole transcript only for a call they miss.
-    if (!commands.has(tool_use_id)) {
-      wanted.add(tool_use_id)
-      reading ??= (async () => {
-        learn(await $.session.messages({ last: 64 }))
-        if ([...wanted].some(id => !commands.has(id))) {
-          learn(await $.session.messages())
-        }
-        for (const id of wanted) if (!commands.has(id)) commands.set(id, null)
-        wanted.clear()
-      })().finally(() => {
-        reading = undefined
-      })
-      await reading
-    }
-    const command = commands.get(tool_use_id)
+    // draw. The command is not among a result's props; a transcript holds it.
+    // A call none holds (left behind a compaction, say) is left alone.
+    const command = await commandOf($, tool_use_id)
     if (typeof command !== 'string' || movesTree(command)) return next(e)
 
     // Claude Code draws a command's diffs only all together, so the mod draws

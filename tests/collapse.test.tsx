@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 const SURFACES = ['terminal', 'desktop'] as const
@@ -67,15 +67,78 @@ const BASH_WITH_DIFF = {
 
 const BASH_PLAIN = { stdout: 'lint-ok', stderr: '', interrupted: false }
 
-// The command of each Bash call `result()` made, as the transcript holds it.
-const COMMANDS = new Map<string, string>()
+// One tool call as a transcript holds it; an Agent call names its agent.
+type Use = {
+  tool_use_id: string
+  tool: string
+  input: Record<string, unknown>
+  agentId?: string
+}
+
+// The main conversation's calls, in the order made: each Bash call `result()`
+// made there and each Agent call `agent()` made there.
+const MAIN = new Map<string, Use>()
+
+// Each subagent `agent()` made: its own transcript's calls in the order made,
+// whether a read of it is refused, and what its reads wait on (`held`).
+type Agent = {
+  calls: Map<string, Use>
+  isRefused?: boolean
+  held?: Promise<void>
+}
+const AGENTS = new Map<string, Agent>()
+
+// The calls of the main conversation's transcript, or of an agent's.
+const transcriptOf = (agentId: string | undefined) => {
+  if (agentId === undefined) return MAIN
+  const found = AGENTS.get(agentId)
+  if (found === undefined) throw new Error(`no agent ${agentId}`)
+
+  return found.calls
+}
+
+// A subagent with a fresh id, spawned by the main conversation or by
+// `parent`: the Agent call naming it joins that transcript now.
+let agents = 0
+const agent = (
+  options: { parent?: string; isRefused?: boolean; held?: Promise<void> } = {},
+) => {
+  agents += 1
+  const id = `agent_${agents}`
+  const { parent, ...rest } = options
+  const spawn = `toolu_spawn_${id}`
+  transcriptOf(parent).set(spawn, {
+    tool_use_id: spawn,
+    tool: 'Agent',
+    input: { prompt: 'work' },
+    agentId: id,
+  })
+  AGENTS.set(id, { ...rest, calls: new Map() })
+
+  return id
+}
+
+// A promise a test opens when it chooses, for an agent's reads to wait on.
+const gate = () => {
+  let open = () => {}
+  const promise = new Promise<void>(resolve => {
+    open = resolve
+  })
+
+  return { promise, open }
+}
 
 // Stands for Claude Code's own drawing of a tool result, beneath the mod: it
 // says which tool it drew and whether a Bash diff was still handed to it, and
 // keeps the last output it was handed in `seen`, so a test can check it whole.
-// It also answers the session's cwd, and its messages with the Bash calls.
+// It also answers the session's cwd, and its messages: the main conversation's
+// or, with `agentId`, an agent's, one row per call, the newest `last` alone
+// when `last` is given.
 const engine = (on: On) => {
-  const seen: { output?: unknown; reads: number } = { reads: 0 }
+  const seen: { output?: unknown; reads: number; agentReads: string[] } = {
+    reads: 0,
+    agentReads: [],
+  }
   on('ui.render', { component: 'ToolResult' }, ($, e) => {
     const { Text } = $.ui.resolve(e)
     const output = e.props.output
@@ -91,38 +154,53 @@ const engine = (on: On) => {
     )
   })
   on('session.cwd', () => ({ value: '/repo' }))
-  on('session.messages', () => {
+  on('session.messages', async ($, e) => {
     seen.reads += 1
-
-    return {
-      value: [
-        {
-          role: 'assistant',
-          text: '',
-          toolUses: [...COMMANDS].map(([tool_use_id, command]) => ({
-            tool_use_id,
-            tool: 'Bash',
-            input: { command },
-          })),
-        },
-      ],
+    const { agentId, last } = e
+    if (agentId !== undefined) {
+      seen.agentReads.push(agentId)
+      const spawned = AGENTS.get(agentId)
+      if (spawned === undefined || spawned.isRefused === true) {
+        return { value: { deny: `no transcript for ${agentId}` } }
+      }
+      await spawned.held
     }
+
+    const rows = [...transcriptOf(agentId).values()].map(use => ({
+      role: 'assistant' as const,
+      text: '',
+      toolUses: [use],
+    }))
+
+    return { value: last === undefined ? rows : rows.slice(-last) }
   })
 
   return seen
 }
 
-// A tool result to mount, its call's id fresh each time; a Bash call's command
-// goes into the transcript the stand-in answers with.
+// A tool result to mount, its call's id fresh each time; a Bash call goes into
+// the transcript the stand-in answers with: the main conversation's, or with
+// `agent` that agent's.
 let calls = 0
 const result = (
   tool: string,
   output: unknown,
-  extra: { isErrored?: boolean; isExpanded?: boolean; command?: string } = {},
+  extra: {
+    isErrored?: boolean
+    isExpanded?: boolean
+    command?: string
+    agent?: string
+  } = {},
 ) => {
   calls += 1
   const id = `toolu_${tool}_${calls}`
-  if (tool === 'Bash') COMMANDS.set(id, extra.command ?? 'npm run format')
+  if (tool === 'Bash') {
+    transcriptOf(extra.agent).set(id, {
+      tool_use_id: id,
+      tool: 'Bash',
+      input: { command: extra.command ?? 'npm run format' },
+    })
+  }
 
   return {
     plugin: 'collapse-diffs',
@@ -733,7 +811,7 @@ test('a Bash call whose command is unknown is drawn untouched', async ($, on) =>
   engine(on)
 
   const mounted = result('Bash', BASH_WITH_DIFF)
-  COMMANDS.delete(mounted.props.tool_use_id)
+  MAIN.delete(mounted.props.tool_use_id)
   const ui = await $.ui.mount({ ...mounted, surface: 'terminal' })
 
   expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
@@ -758,13 +836,15 @@ test('one read of the transcript serves every Bash result', async ($, on) => {
   expect(seen.reads).toBe(1)
 })
 
-// A command the transcript does not hold stays unknown: it is not read for
-// again on every redraw.
-test('a command the transcript lacks is not read for again', async ($, on) => {
+// A command no transcript holds stays unknown: it is not read for again on
+// every redraw, though agents were read for it, one of them refused.
+test('a command no transcript holds is not read for again', async ($, on) => {
   const seen = engine(on)
 
+  agent()
+  agent({ isRefused: true })
   const mounted = result('Bash', BASH_WITH_DIFF)
-  COMMANDS.delete(mounted.props.tool_use_id)
+  MAIN.delete(mounted.props.tool_use_id)
   const first = await $.ui.mount({ ...mounted, surface: 'terminal' })
   await first.unmount()
   const readsAfterFirst = seen.reads
@@ -773,6 +853,258 @@ test('a command the transcript lacks is not read for again', async ($, on) => {
 
   expect(readsAfterFirst).toBeGreaterThan(0)
   expect(seen.reads).toBe(readsAfterFirst)
+})
+
+// Calls made since: 64 newer entries push whatever came before them out of a
+// read of the newest 64.
+const pushOutOfRecent = () => {
+  for (let n = 0; n < 64; n += 1) result('Bash', BASH_PLAIN)
+}
+
+// A subagent's calls are in its own transcript, not the main conversation's;
+// the Agent call that spawned it names it in the main one.
+test('a Bash result from a subagent folds, its command read from that agent', async ($, on) => {
+  engine(on)
+
+  const ui = await $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF, { agent: agent() }),
+    surface: 'terminal',
+  })
+
+  expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe(
+    'engine Bash',
+  )
+  expect((await ui.find({ key: 'file-0' }))?.text).toMatch(
+    /Updated src\/run\.py \+2 -1/,
+  )
+  await ui.unmount()
+})
+
+// The agent's other call, a plain one, folds: the git step is left alone for
+// what it is, not because the agent's transcript went unread.
+test('a git step that moves the tree in a subagent is drawn untouched', async ($, on) => {
+  engine(on)
+
+  const holder = agent()
+  for (const [command, isFolded] of [
+    ['git stash', false],
+    ['npm run format', true],
+  ] as const) {
+    const ui = await $.ui.mount({
+      ...result('Bash', BASH_WITH_DIFF, { agent: holder, command }),
+      surface: 'terminal',
+    })
+
+    expect([command, (await ui.find({ key: 'file-0' })) !== undefined]).toEqual(
+      [command, isFolded],
+    )
+    await ui.unmount()
+  }
+})
+
+// An agent a subagent spawned is named in its parent's transcript alone.
+test('an agent spawned inside a subagent is found through its parent', async ($, on) => {
+  const seen = engine(on)
+
+  const parent = agent()
+  const child = agent({ parent })
+  const ui = await $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF, { agent: child }),
+    surface: 'terminal',
+  })
+
+  expect((await ui.find({ key: 'file-0' }))?.text).toMatch(/^▸ Updated/)
+  expect(seen.agentReads).toEqual([parent, child])
+  await ui.unmount()
+})
+
+// `{ deny }`: the session reads no transcript for that agent.
+test('an agent whose transcript is refused is passed over', async ($, on) => {
+  const seen = engine(on)
+
+  const holder = agent()
+  const refused = agent({ isRefused: true })
+  const ui = await $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF, { agent: holder }),
+    surface: 'terminal',
+  })
+
+  expect((await ui.find({ key: 'file-0' }))?.text).toMatch(/^▸ Updated/)
+  expect(seen.agentReads).toEqual([refused, holder])
+  await ui.unmount()
+})
+
+// A session may have run many agents: the newest is read first, since a call
+// just made is most likely its, and none after the call is found. Older
+// agents' Agent calls lie beyond the newest 64 entries, as in a long session.
+test('agents are read newest first, and only until the call is found', async ($, on) => {
+  const seen = engine(on)
+
+  agent()
+  pushOutOfRecent()
+  const newer = agent()
+  const ui = await $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF, { agent: newer }),
+    surface: 'terminal',
+  })
+
+  expect(await ui.find({ key: 'file-0' })).toBeDefined()
+  expect(seen.agentReads).toEqual([newer])
+  await ui.unmount()
+})
+
+// The whole transcript names an agent the newest 64 entries no longer hold.
+test('an agent spawned before the newest 64 entries is found', async ($, on) => {
+  const seen = engine(on)
+
+  const older = agent()
+  const mounted = result('Bash', BASH_WITH_DIFF, { agent: older })
+  pushOutOfRecent()
+  const ui = await $.ui.mount({ ...mounted, surface: 'terminal' })
+
+  expect(await ui.find({ key: 'file-0' })).toBeDefined()
+  expect(seen.agentReads).toEqual([older])
+  await ui.unmount()
+})
+
+test('a call the main transcript holds reads no agent transcript', async ($, on) => {
+  const seen = engine(on)
+
+  agent()
+  const ui = await $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF),
+    surface: 'terminal',
+  })
+
+  expect(await ui.find({ key: 'file-0' })).toBeDefined()
+  expect(seen.agentReads).toEqual([])
+  expect(seen.reads).toBe(1)
+  await ui.unmount()
+})
+
+test('rows drawn together fold, a main and a subagent call alike', async ($, on) => {
+  engine(on)
+
+  const holder = agent()
+  const mounts = await Promise.all([
+    $.ui.mount({ ...result('Bash', BASH_WITH_DIFF), surface: 'terminal' }),
+    $.ui.mount({
+      ...result('Bash', BASH_WITH_DIFF, { agent: holder }),
+      surface: 'terminal',
+    }),
+  ])
+
+  for (const ui of mounts) {
+    expect(await ui.find({ key: 'file-0' })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+// Rows drawn while a lookup reads agents, for calls made after that lookup
+// read the main transcript: they get a lookup of their own, not a miss, and
+// it serves each of them, a main and a subagent call alike.
+test('rows drawn while a lookup runs fold all the same', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+
+  const held = gate()
+  const holder = agent({ held: held.promise })
+  const first = $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF, { agent: holder }),
+    surface: 'terminal',
+  })
+  await clock.settle()
+  const lateCall = result('Bash', BASH_WITH_DIFF)
+  const late = $.ui.mount({ ...lateCall, surface: 'terminal' })
+  const lateInAgent = $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF, { agent: agent() }),
+    surface: 'terminal',
+  })
+  await clock.settle()
+  held.open()
+  const mounts = await Promise.all([first, late, lateInAgent])
+
+  for (const ui of mounts) {
+    expect(await ui.find({ key: 'file-0' })).toBeDefined()
+    await ui.unmount()
+  }
+  const again = await $.ui.mount({
+    ...lateCall,
+    requestId: `${lateCall.requestId}/again`,
+    surface: 'terminal',
+  })
+  expect(await again.find({ key: 'file-0' })).toBeDefined()
+  await again.unmount()
+})
+
+// A row waits for the pass that serves it, not for the passes after it that
+// serve rows drawn later: those would hold it blank, on its own time.
+test('a row is drawn once its own pass is done', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+
+  const firstHeld = gate()
+  const laterHeld = gate()
+  let isFirstDrawn = false
+  const first = $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF, {
+      agent: agent({ held: firstHeld.promise }),
+    }),
+    surface: 'terminal',
+  })
+  void first.then(() => {
+    isFirstDrawn = true
+  })
+  await clock.settle()
+  const later = $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF, {
+      agent: agent({ held: laterHeld.promise }),
+    }),
+    surface: 'terminal',
+  })
+  await clock.settle()
+  firstHeld.open()
+  await clock.settle()
+
+  expect(isFirstDrawn).toBe(true)
+  laterHeld.open()
+  for (const ui of await Promise.all([first, later])) {
+    expect(await ui.find({ key: 'file-0' })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+// Several rows that join a running lookup share the next pass; each call it
+// misses is remembered, so none is read for again.
+test('calls no transcript holds are each remembered, drawn together', async ($, on) => {
+  const seen = engine(on)
+  const clock = mock.clock(on)
+
+  const held = gate()
+  const first = $.ui.mount({
+    ...result('Bash', BASH_WITH_DIFF, { agent: agent({ held: held.promise }) }),
+    surface: 'terminal',
+  })
+  await clock.settle()
+  const lost = [result('Bash', BASH_WITH_DIFF), result('Bash', BASH_WITH_DIFF)]
+  for (const mounted of lost) MAIN.delete(mounted.props.tool_use_id)
+  const lostMounts = lost.map(mounted =>
+    $.ui.mount({ ...mounted, surface: 'terminal' }),
+  )
+  await clock.settle()
+  held.open()
+  for (const ui of await Promise.all([first, ...lostMounts])) await ui.unmount()
+
+  const readsBefore = seen.reads
+  for (const mounted of lost) {
+    const ui = await $.ui.mount({
+      ...mounted,
+      requestId: `${mounted.requestId}/again`,
+      surface: 'terminal',
+    })
+    await ui.unmount()
+  }
+  expect(seen.reads).toBe(readsBefore)
 })
 
 test('files Claude Code names without a diff are listed, and a missing part is said', async ($, on) => {
