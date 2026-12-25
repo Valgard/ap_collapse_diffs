@@ -1,6 +1,6 @@
 {
   "name": "collapse-diffs",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Collapses the diffs Claude Code draws under Edit, Write and Bash results to one line per file; a click shows them",
   "scripts": {
     "test": "claude plugin test .",
