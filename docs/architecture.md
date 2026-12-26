@@ -278,8 +278,9 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   shape shows Bash diffs in full again (a screened one of a new shape
   without its lines); a rename also makes `npm run typecheck` fail, which is
   the signal to follow it.
-- `TREE_MOVING` copies Claude Code's list of git subcommands as of 2.1.332,
-  and `movesTree` reads a command more simply than Claude Code's shell parser:
+- `TREE_MOVING` copies Claude Code's list of git subcommands as of 2.1.351
+  (as its binary holds it; `git stash` checked live), and `movesTree` reads a
+  command more simply than Claude Code's shell parser:
   it does not look inside `$(…)`, here-documents or `bash -c '…'`. A miss
   folds such a step without Claude Code's warning; a false hit only leaves a
   result unfolded.
@@ -330,8 +331,8 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   followed by `/`.
 - The test kit never paints a surface; how the rows look is checked live only.
 - Of the host-protocol note's three conditions for withholding a diff's
-  lines, the mod can see at most `screened` (whether a `ToolResult` carries
-  it is open). The other two, `rewritten_by_plugin` and
+  lines, the mod sees only `screened`, which a `ToolResult`'s `output`
+  carries (seen live in 2.1.351). The other two, `rewritten_by_plugin` and
   `screened_by_plugin`, sit in `tool_result_meta`, which a `ToolResult` does
   not carry; a diff withheld for either of them alone folds and opens as any
   other.
@@ -339,18 +340,19 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   check. Renamed or dropped, a screened diff folds and opens as any other.
   Reshaped, any value but `false` counts as screened, so every diff then
   draws without its lines, under a note that says Claude Code screened it.
-- What Claude Code draws for a screened diff handed on as a copy is
-  unchecked: it may list the files, or draw no diff at all; should the copy
-  not fit Bash's output schema after all, per Claude Code's types nothing.
-  The test kit checks no rewrite against a schema.
+- What Claude Code draws for a screened diff handed on as a copy was seen in
+  2.1.351's ctrl+o transcript alone: each file's absolute path and Claude
+  Code's note that the list is a convenience view, without counts or lines.
+  The test kit checks no rewrite against Bash's output schema; a copy that
+  did not fit would, per Claude Code's types, draw nothing.
 - A tree of the mod's own that the surface refuses is drawn as Claude Code
   draws the result, outside the mod's reach. A screened diff's rows hold
   names passed through `visible` and counts alone, so this is unlikely.
 
 ## Open questions (unverified)
 
-- Whether Claude Code sets `isExpanded` for the `ctrl+o` transcript and
-  `--verbose` in real use. Only the test kit and the types back this.
+- Whether Claude Code sets `isExpanded` under `--verbose` in real use. For the
+  `ctrl+o` transcript it does (seen live in 2.1.351).
 - Clicks and looks outside the fullscreen layout, and on the desktop (test kit
   only), VS Code and mobile surfaces.
 - What a resumed session shows, and whether its transcript holds every
@@ -367,12 +369,12 @@ indented by a further `UNDER_TEXT = 2`, under the text after `▸ `.
   inline, without a `ToolResult`. Whether an `Edit` or a file-changing Bash
   call ever lands in a group is open.
 - Whether Windows paths reach the mod with `\` separators.
-- Whether Claude Code's own drawing in the terminal heeds `screened`, and
-  whether a `ToolResult`'s `output` carries the field at all. The
-  transcripts' stored result does; Claude Code's types name it only for "the
-  copy sent to clients", while a `ToolResult`'s `output` is the record
-  `tool.call` resolved, so the mod may never see it. No Bash diff in the
-  transcripts seen so far had it set to anything but `false`.
+- Whether Claude Code's own drawing in the terminal heeds `screened`. A
+  `ToolResult`'s `output` carries the field, though Claude Code's types name
+  it only for "the copy sent to clients" (seen live in 2.1.351: `screened`
+  beside `files`, `moreFiles` and `changedFiles`). No Bash diff seen so far
+  had it set to anything but `false`, so the screened rows were seen live
+  only in a throwaway copy whose `isScreened` returns `true`.
 - Whether the terminal draws the diff of a failed Bash command. Claude
   Code's binary names one, carrying `screened` too, on a message of its own;
   it is not in a `ToolResult`'s `output`, so the mod can neither fold nor

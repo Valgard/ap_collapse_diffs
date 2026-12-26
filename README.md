@@ -9,7 +9,7 @@ explanations between the calls get lost.
 ## Install
 
 Requires Claude Code with the mod API, which is early access and may change
-between releases; the mod is developed against 2.1.332. Load it from a clone
+between releases; the mod is developed against 2.1.351. Load it from a clone
 for one session:
 
 ```sh
@@ -44,14 +44,15 @@ block of your user settings.
   a diff still goes to Claude Code (below), it goes without its lines. A
   host-protocol note in Claude Code's binary says an app that drives Claude
   Code shows such a diff's file names alone. Whether Claude Code's terminal
-  does, and whether the field reaches the mod at all, is not yet confirmed
-  (see [open questions](docs/architecture.md#open-questions-unverified)).
+  does is not yet confirmed (see
+  [open questions](docs/architecture.md#open-questions-unverified)).
 - Control characters in a shown diff or a file name, such as the escape of a
   colour code, are drawn as visible symbols (`␛`); Windows line ends in a
   file's lines are dropped.
 - Where Claude Code draws a result in full, which its types name as the
-  `ctrl+o` transcript and `--verbose`, the mod steps aside; not yet confirmed
-  live (see [open questions](docs/architecture.md#open-questions-unverified)).
+  `ctrl+o` transcript and `--verbose`, the mod steps aside; confirmed live for
+  the `ctrl+o` transcript, not yet for `--verbose` (see
+  [open questions](docs/architecture.md#open-questions-unverified)).
 - Drawn as Claude Code draws them:
   - errors (per Claude Code's types, a refusal at the permission dialog counts
     as one);

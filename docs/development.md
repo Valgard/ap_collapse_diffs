@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Claude Code with the mod API. The mod is developed against 2.1.332; the API
+- Claude Code with the mod API. The mod is developed against 2.1.351; the API
   is early access and may change between releases.
 - Node.js and npm for the dev tools (`npm install`).
 
@@ -121,7 +121,13 @@ and the linter do not:
 - **Live check.** The test kit never paints a surface. A rendering change
   needs a look in a real session with the mod loaded: one `Edit` and one Bash
   call that changes a file, and for the lookup one such Bash call made by a
-  subagent, seen in that agent's transcript.
+  subagent, seen in that agent's transcript. Load the branch for one session
+  with `claude --plugin-dir <worktree> --debug-file <log>`, started in a git
+  repository (outside one, Bash results carry no diff); it overrides the
+  installed mod. A state real sessions do not produce, such as a screened
+  diff, is seen live in a throwaway copy outside the repository whose
+  `isScreened` returns `true`, with a `$.ui.log` line that shows what the
+  hook received.
 - **Diagnosis.** When a Bash diff stays drawn in full in real use, start from
   the `collapse-diffs:` lines in Claude Code's debug log: they name each
   refused or failed read and each call not found.

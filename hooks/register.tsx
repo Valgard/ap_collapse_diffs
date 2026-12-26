@@ -196,7 +196,7 @@ const handedOn = <E extends { props: { output: unknown } }>(e: E): E => {
 
 // The git subcommands after which Claude Code lists the changed files without
 // their diffs and warns they may be the step's, not edits (its list as of
-// 2.1.332).
+// 2.1.351, as its binary holds it).
 const TREE_MOVING = new Set([
   'checkout',
   'switch',
